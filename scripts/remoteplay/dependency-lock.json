@@ -1,0 +1,57 @@
+{
+  "veyra_reviewed_commit": "ff4122befc5909682d7a4df29da086d5f5bb619d",
+  "chiaki_repository": "https://github.com/streetpea/chiaki-ng.git",
+  "chiaki_commit": "0e16950165f06e5c3291537c2eeba6e852be7120",
+  "recursive_submodules": "must match gitlinks in the pinned tree",
+  "native_api": "CHIAKI_VEYRA_VIDEO_METADATA_API=1, reviewed metadata extension",
+  "native_dependencies": [
+    "Opus",
+    "OpenSSL",
+    "nanopb/protobuf tooling",
+    "Jerasure/gf-complete",
+    "curl",
+    "json-c",
+    "libevent",
+    "miniupnpc",
+    "SDL3 3.4.14 static (gamepad input only)"
+  ],
+  "ffmpeg": "reuse Veyra's installed version; not needed by patch-01 core or Chiaki-native probe",
+  "msvc_compatibility_patch": "patches/0001-chiaki-msvc-vla-compat.patch",
+  "msvc_compatibility_scope": [
+    "lib/src/ctrl.c",
+    "lib/src/regist.c",
+    "lib/src/remote/holepunch.c",
+    "lib/src/remote/rudp.c",
+    "lib/src/session.c"
+  ],
+  "native_build_status_at_delivery": "WINDOWS_PRODUCT_LINKED_OFFLINE_TESTS_PASS_PS5_PENDING",
+  "no_runtime_dlls_or_vendor_sdks_in_this_package": true,
+  "metadata_patch": "patches/0002-chiaki-video-metadata.patch",
+  "sdl3": {
+    "version": "3.4.14",
+    "source": "https://github.com/libsdl-org/SDL/tree/release-3.4.14",
+    "archive_sha512": "6e6f91cde7dffec527af8a9b0162e9fb7997ec2b6770d3002c662cd75e5cd01afd2fb5f5cadfa2496c86e67ed22e876d99ebdf60b9ea7431a3a3caf5686d0f8f"
+  },
+  "feedback_history_patch": "patches/0003-chiaki-feedback-history.patch",
+  "feedback_history_upstream_commits": [
+    "4382c1c718271c0e2427196d13863a28d57c2038",
+    "bfbb2968a01238c4ee1611ceb79ee0025ca31267",
+    "c938844a2fa7bbb9052656d83837cf98baff9ba5",
+    "bc397a728bb430f28666129ef006f7a8ac0e6081"
+  ],
+  "trigger_effects_patch": "patches/0004-chiaki-pad-proc-no.patch",
+  "trigger_effects_upstream_commit": "27ab96fd000bd0904f8ea3953c81f3ddb75b188b",
+  "udp_receive_buffer_patch": "patches/0005-chiaki-udp-receive-buffer.patch",
+  "udp_receive_buffer_bytes": 4194304,
+  "psn_cancellation_patch": "patches/0006-chiaki-psn-cancellation.patch",
+  "psn_cancellation_origin": "Veyra adaptation at the same pinned Chiaki commit: interruptible setup, websocket thread join on failure, owned session cleanup",
+  "stun_cancellation_patch": "patches/0007-chiaki-stun-cancellation.patch",
+  "psn_socket_ownership_patch": "patches/0008-chiaki-psn-socket-ownership.patch",
+  "psn_notification_locks_patch": "patches/0009-chiaki-psn-notification-locks.patch",
+  "psn_notification_lifecycle_patch": "patches/0010-chiaki-psn-notification-lifecycle.patch",
+  "psn_notification_lifecycle_origin": "Backport notification ownership and unrelated-session deletion guard from chiaki-ng 1625cd640146fd25f2cce65eea3a33df79748757; Veyra adds closed-channel wakeup, preserved network error, numeric diagnostics and offline lifetime regressions",
+  "psn_websocket_deadline_patch": "patches/0011-chiaki-psn-websocket-deadline.patch",
+  "psn_websocket_deadline_origin": "Veyra correction: clear the handshake-only total timeout after WebSocket upgrade, matching upstream long-lived channel behavior; bounded numeric operation/CURL diagnostics",
+  "standby_send_result_patch": "patches/0012-chiaki-standby-send-result.patch",
+  "standby_send_result_origin": "Veyra adds fixed sent/failed markers after the control transport send for explicitly requested standby; queue insertion is not treated as send completion"
+}

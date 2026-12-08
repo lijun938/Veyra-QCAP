@@ -314,6 +314,7 @@ DialogLayer {
             visible: veyra.captureDeviceId.length > 0
             label: qsTr("驱动设置")
             hint: captureDialog.live ? qsTr("先断开采集，再配置驱动")
+                  : veyra.captureQcapDevice ? qsTr("QCAP 使用下方选择的逐行 YUY2 格式；驱动输入设置请在断开采集后使用厂商工具")
                   : veyra.captureBlackmagicDevice
                     ? (veyra.preferences.blackmagicNativeCapture === true
                        ? qsTr("请在设备列表选择对应的 HDMI/SDI 输入口；Driver 保留驱动当前输入。支持自动检测的卡建议选择自动，信号未锁定时会明确提示。")
@@ -324,7 +325,7 @@ DialogLayer {
                 VButton {
                     objectName: "capture-driver-properties"
                     text: qsTr("设备属性"); ghost: true
-                    enabled: !veyra.captureQueryBusy && !captureDialog.live && !veyra.liveOpeningText.length
+                    enabled: !veyra.captureQueryBusy && !captureDialog.live && !veyra.liveOpeningText.length && !veyra.captureQcapDevice
                     onClicked: veyra.openCaptureDriverSettings(false)
                 }
                 VButton {
@@ -364,6 +365,30 @@ DialogLayer {
             }
         }
         VRow {
+            objectName: "capture-qcap-row"
+            label: qsTr("天创低延迟模式")
+            hint: veyra.captureQcapStatus
+            VSwitch {
+                objectName: "capture-qcap"
+                enabled: !veyra.captureQueryBusy && !captureDialog.live && !veyra.liveOpeningText.length
+                opacity: enabled ? 1 : 0.35
+                checked: veyra.preferences.qcapNativeCapture === true
+                onToggled: checked => veyra.setPreference("qcapNativeCapture", checked)
+            }
+        }
+        VRow {
+            visible: veyra.captureQcapDevice && veyra.captureFormats.some(f => f.id === "ame:auto")
+            label: qsTr("AMESDK 直通")
+            hint: qsTr("跟随 HDMI 输入，按游戏实际帧率补帧。切换接口前先断开采集。")
+            VSwitch {
+                objectName: "capture-amesdk"
+                checked: veyra.captureFormatKey === "ame:auto"
+                enabled: !veyra.captureQueryBusy && !captureDialog.live && !veyra.liveOpeningText.length
+                onToggled: checked => veyra.captureFormatKey = checked ? "ame:auto" : "qcap:auto"
+            }
+        }
+        VRow {
+            visible: !(veyra.captureQcapDevice && veyra.captureResolutionId === "auto")
             label: qsTr("设备帧率 FPS")
             hint: qsTr("0 = 沿用所选格式；设备返回其他帧率会报错，不在软件中偷偷丢帧")
             DialogTextField {
@@ -537,7 +562,9 @@ DialogLayer {
             id: inputColorRow
             visible: veyra.captureMjpegSelected !== true
             label: qsTr("输入色彩（SDR / HDR）")
-            hint: qsTr("不确定就选「自动」。HDR10 选「HDR · PQ」，可使用采集卡驱动提供的 P010、Y210 或 P210。「HDR · HLG」用于广播信号。「SDR · 709」用于普通画面。修改后需重新连接。")
+            hint: veyra.captureQcapDevice
+                  ? qsTr("QCAP 首版仅支持 SDR YUY2；请先关闭 PS5 的 HDR，再选择「自动」或「SDR · 709」测试。物理 HDR 输入尚未验证。变更需重连")
+                  : qsTr("不确定就选「自动」。HDR10 选「HDR · PQ」，可使用采集卡驱动提供的 P010、Y210 或 P210。「HDR · HLG」用于广播信号。「SDR · 709」用于普通画面。修改后需重新连接。")
             VSeg {
                 objectName: "capture-color-space"
                 options: [{ id: "0", label: qsTr("自动") }, { id: "1", label: "HDR · PQ" }, { id: "2", label: "HDR · HLG" }, { id: "3", label: "SDR · 709" }]

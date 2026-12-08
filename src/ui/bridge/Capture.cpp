@@ -25,16 +25,32 @@ static std::vector<source::CaptureDevice> captureAudioDeviceDetails() {
     return devices;
 }
 static QString captureDeviceUiLabel(const source::CaptureDevice& device) {
+    if(source::qcap::isPath(device.path))return QStringLiteral("[QCAP] %1").arg(utf8Of(device.name));
     return source::decklink::isPath(device.path)
         ? uiText(device.name).replace(QStringLiteral("跟随驱动输入"), uiText(L"跟随驱动输入")) : utf8Of(device.name);
 }
 QVariantList QmlPlayerBridge::captureDevices() const {
     // The source's own enumeration (asynchronous, see refreshCaptureDevices). An
     // empty list means the machine reports no capture devices.
+    QStringList qcapNames;
+    if(impl_->prefBool("qcapNativeCapture",false))
+        for(const auto& d:impl_->captureVideo)
+            if(source::qcap::isPath(d.path))qcapNames<<utf8Of(d.name).trimmed();
     QVariantList out;
     for (const auto& d : impl_->captureVideo) {
         const bool native=source::decklink::isPath(d.path);
         const bool enabled=impl_->prefBool("blackmagicNativeCapture",false);
+        const bool qcapNative=source::qcap::isPath(d.path);
+        const bool qcapEnabled=impl_->prefBool("qcapNativeCapture",false);
+        if(qcapNative&&!qcapEnabled)continue;
+        // DirectShow lists the same card as "SC0710 PCI, Video 01 Capture". Hide that
+        // twin while the low-latency path is on so the picker cannot mix the two.
+        if(!qcapNative&&qcapEnabled){
+            const auto label=utf8Of(d.name).trimmed();
+            bool twin=false;
+            for(const auto& name:qcapNames)if(!name.isEmpty()&&label.startsWith(name,Qt::CaseInsensitive)){twin=true;break;}
+            if(twin)continue;
+        }
         if(native&&!enabled)continue;
         if(!native&&enabled&&source::isBlackmagicCaptureDevice(d.name,d.path))continue;
         // Hardware has a kernel DevicePath (\\?\usb#..., \\?\pci#...); virtual cameras (OBS, Veyra's own,
@@ -155,7 +171,7 @@ void QmlPlayerBridge::setCaptureResolutionId(const QString& id) {
     const auto* sample=source::captureResolutionSample(impl_->captureFormatList,wide);
     if(!sample){
         const auto hint=source::captureResolutionHint(wide);
-        if(hint.width&&hint.height&&!impl_->captureDevice.empty()&&!source::decklink::isPath(impl_->captureDevice)){
+        if(hint.width&&hint.height&&!impl_->captureDevice.empty()&&!source::decklink::isPath(impl_->captureDevice)&&!source::qcap::isPath(impl_->captureDevice)){
             impl_->captureRequestedResolution=wide;queryCapture(4,impl_->captureDevice);return;
         }
         emit notice(tr("此采集卡无此格式，请重新选择分辨率、帧率和像素格式。"),true);return;
@@ -371,6 +387,16 @@ QString QmlPlayerBridge::captureMagewellStatus() const {
         return tr("找不到美乐威运行库 LibMWCapture.dll（应在软件的 runtime\\magewell 文件夹里，或装美乐威驱动/SDK）");
     return veyra::ui::i18n::text(source::magewell::statusText());
 }
+bool QmlPlayerBridge::captureQcapDevice() const { return source::qcap::isPath(impl_->captureDevice); }
+QString QmlPlayerBridge::captureQcapStatus() const {
+    if(!impl_->prefBool("qcapNativeCapture",false))
+        return tr("默认关闭。开启后用天创 QCAP SDK 原生回调取帧：绕过 DirectShow 与预览渲染器，且不缩放、不抽帧、不做帧平均。选择 [QCAP] 设备与逐行 SDR YUY2 格式后连接；需 64 位 QCAP/CODECS 运行库。");
+    std::wstring detail;
+    if(!source::qcap::runtimeAvailable(&detail))return utf8Of(detail);
+    const auto live=source::qcap::statusText();
+    if(!live.empty())return utf8Of(live);
+    return tr("天创低延迟已开启：选择 [QCAP] 设备与逐行 SDR YUY2 格式后连接。当前仅支持 8 位 SDR，请先关闭 PS5 HDR；内置音频需主机输出线性 PCM 立体声。");
+}
 bool QmlPlayerBridge::captureVirtualAudioInstalled() const { return impl_->captureVirtualAudioInstalled; }
 static bool captureVirtualAudioRemovalBlockedBy(const engine::PlayerSnapshot& snapshot) {
     return snapshot.transport == engine::TransportState::Opening ||
@@ -518,20 +544,24 @@ void QmlPlayerBridge::tickCapture() {
         const auto choices=captureDevices();
         auto allowed=[&](std::wstring_view path){for(const auto& value:choices)if(wideOf(value.toMap().value("id").toString())==path)return true;return false;};
         if(allowed(i.capturePrefs.videoPath))pick=i.capturePrefs.videoPath;
+        const bool qcapNative=i.prefBool("qcapNativeCapture",false);
+        const auto qcapRemembered=wideOf(i.prefs.value(qcapNative?"qcapNativeLastDevice":"qcapDirectShowLastDevice").toString());
+        if(pick.empty()&&allowed(qcapRemembered))pick=qcapRemembered;
+        if(pick.empty()&&qcapNative){std::vector<std::wstring> candidates;for(const auto& d:i.captureVideo)if(source::qcap::isPath(d.path))candidates.push_back(d.path);if(candidates.size()==1)pick=candidates.front();}
         // The two APIs are separate identities. Restore an explicitly used
         // endpoint, or select a unique native endpoint; never map by ordinal.
         const bool native=i.prefBool("blackmagicNativeCapture",false);
         const auto remembered=wideOf(i.prefs.value(native?"blackmagicNativeLastDevice":"blackmagicDirectShowLastDevice").toString());
         if(pick.empty()&&allowed(remembered))pick=remembered;
         if(pick.empty()&&native){std::vector<std::wstring> candidates;for(const auto& d:i.captureVideo)if(source::decklink::isPath(d.path))candidates.push_back(d.path);if(candidates.size()==1)pick=candidates.front();}
-        if (pick.empty() && !choices.empty() && i.capturePrefs.videoPath.empty()&&!native) pick=wideOf(choices.front().toMap().value("id").toString());
+        if (pick.empty() && !choices.empty() && i.capturePrefs.videoPath.empty()&&!native&&!qcapNative) pick=wideOf(choices.front().toMap().value("id").toString());
         i.captureStatus = i.captureVideo.empty() ? tr("未找到采集设备。连接后点击刷新。")
                         : pick.empty() ? tr("上次采集设备未连接。插回后刷新，或手动选择其他设备。") : QString();
         if (!pick.empty()) {
             i.captureDevice.clear();
             setCaptureDeviceId(utf8Of(pick));
             if (pick == i.capturePrefs.videoPath) restoreRememberedAudio();
-        }else{setCaptureDeviceId({});if(native)i.captureStatus=tr("请选择 BMD 原生设备；若列表中没有，请安装 Desktop Video 驱动。多个设备不会自动猜选。");}
+        }else{setCaptureDeviceId({});if(qcapNative)i.captureStatus=captureQcapStatus();else if(native)i.captureStatus=tr("请选择 BMD 原生设备；若列表中没有，请安装 Desktop Video 驱动。多个设备不会自动猜选。");}
         emit captureChanged();
         return;
     }
@@ -552,6 +582,13 @@ void QmlPlayerBridge::tickCapture() {
         if (const auto* f = source::selectCaptureFormat(i.captureFormatList, -1, i.capturePrefs.formatKey)) i.captureFormatKey = f->key;
     }
     i.captureResolutionChoice.clear();i.captureRateChoice.clear();
+    // Pre-auto profiles contain the rate that happened to be connected when saved.
+    // After the first successful selection, respect an explicitly chosen fixed mode.
+    if (source::qcap::isPath(i.captureDevice) &&
+        i.captureFormatKey!=L"ame:auto" && (i.captureFormatKey.empty() || i.prefs.value("qcapFollowProfileDevice").toString() != utf8Of(i.captureDevice)) &&
+        source::selectCaptureFormat(i.captureFormatList, -1, L"qcap:auto")) {
+        i.captureFormatKey = L"qcap:auto";
+    }
     if(const auto* f=selectedCaptureFormat(i.captureFormatList,i.captureFormatKey)){
         i.captureResolutionChoice=source::captureResolutionId(*f);i.captureRateChoice=source::captureFrameRateGroupId(*f);
     }else if(remembered&&i.capturePrefs.formatKey.empty()&&wideOf(i.prefs.value("captureDraftDevice").toString())==i.captureDevice){
@@ -571,6 +608,7 @@ void QmlPlayerBridge::tickCapture() {
     i.captureStatus = i.captureFormatList.empty() ? tr("驱动未提供可解析的视频格式，请检查设备与驱动后刷新。")
                     : i.captureFormatKey.empty() ? (!i.capturePrefs.formatKey.empty()?tr("此采集卡无此格式，请重新选择分辨率、帧率和像素格式。"):tr("先选择分辨率，再选择该分辨率支持的帧率和像素格式"))
                     : q.kind == 3 ? tr("驱动设置已关闭。请核对所选格式与设备帧率，再连接。")
+                    : source::qcap::isPath(i.captureDevice) ? tr("QCAP 使用逐行 SDR YUY2 原始帧，请先关闭 PS5 HDR；如需内置音频，请将主机音频设为线性 PCM 立体声。格式和音频变更后重新连接。")
                     : source::decklink::isPath(i.captureDevice) ? tr("原生采集先确认有效信号；请在设备列表选择对应的 HDMI/SDI 输入，支持自动检测的卡建议选择自动。Driver 保留驱动当前输入。")
                     : captureBlackmagicDevice() ? tr("请选择与输入信号一致的格式。驱动默认格式不代表检测到的信号。")
                     : tr("连接后使用当前增强设置。格式与音频变更需要重新连接。");
@@ -596,6 +634,9 @@ bool QmlPlayerBridge::startCaptureSession(bool startupFullscreen) {
     if(source::decklink::isPath(i.captureDevice)!=i.prefBool("blackmagicNativeCapture",false)&&captureBlackmagicDevice()){
         emit notice(tr("采集接口已切换，请刷新并重新选择设备和格式"),true);return false;
     }
+    if(source::qcap::isPath(i.captureDevice)&&!i.prefBool("qcapNativeCapture",false)){
+        emit notice(tr("天创 QCAP 接口已关闭，请刷新并重新选择设备和格式"),true);return false;
+    }
     if(device<0){emit notice(tr("请先选择采集设备和格式"),true);return false;}
     if(!format){emit notice(i.captureFormatKey.empty()&&i.capturePrefs.formatKey.empty()?tr("请先选择分辨率和像素格式"):tr("此采集卡无此格式，请重新选择分辨率、帧率和像素格式。"),true);return false;}
     if(!format->supported){emit notice(tr("设备提供此格式，但当前播放器不支持其尺寸或像素布局，请选择其他格式"),true);return false;}
@@ -617,15 +658,20 @@ bool QmlPlayerBridge::startCaptureSession(bool startupFullscreen) {
             return false;
         }
     }
+    const double requestedFps = (format->key == L"qcap:auto" || format->key == L"ame:auto") ? 0.0 : i.captureFps;
     const auto path = source::CaptureCardSource::makeCapturePath(unsigned(device), i.captureVideo[size_t(device)], format->index, audio,
-                                                                 audioDevice, i.captureColor, i.captureFps, format->key, i.captureAudioChannels);
+                                                                 audioDevice, i.captureColor, requestedFps, format->key, i.captureAudioChannels);
     if (path.empty()) { emit notice(tr("无法生成采集连接参数"), true); return false; }
     if(!i.persistCaptureSelection())emit notice(tr("采集设置保存失败，请检查配置目录是否可写"),true);
     i.facade.noteCaptureSession({i.captureDevice, format->key, i.facade.presets().entries().empty() ? std::wstring{} : wideOf(currentPresetName()),
-                                 i.captureFps > 0 ? i.captureFps : format->fps, true});
-    veyra::log::info("capture-ui", std::format("connect format={} audio={} color={} fps={}", QString::fromStdWString(format->label).toStdString(), audio, i.captureColor, i.captureFps));
+                                 requestedFps > 0 ? requestedFps : format->fps, true});
+    veyra::log::info("capture-ui", std::format("connect format={} audio={} color={} fps={}", QString::fromStdWString(format->label).toStdString(), audio, i.captureColor, requestedFps));
     i.prefs["captureDeviceName"] = utf8Of(i.captureVideo[size_t(device)].name);
     if(captureBlackmagicDevice())i.prefs[source::decklink::isPath(i.captureDevice)?"blackmagicNativeLastDevice":"blackmagicDirectShowLastDevice"]=utf8Of(i.captureDevice);
+    if(captureQcapDevice()){
+        i.prefs["qcapNativeLastDevice"]=utf8Of(i.captureDevice);
+        i.prefs["qcapFollowProfileDevice"]=utf8Of(i.captureDevice);
+    }
     rememberSource(QStringLiteral("capture"), utf8Of(i.captureVideo[size_t(device)].name));
     i.prefs["captureFormatLabel"] = utf8Of(format->label);
     i.savePrefs();

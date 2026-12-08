@@ -204,6 +204,8 @@ class QmlPlayerBridge : public QObject {
     // one, and a one-line state (active with its latency, missing runtime, or why it fell back).
     Q_PROPERTY(bool captureMagewellDevice READ captureMagewellDevice NOTIFY captureChanged)
     Q_PROPERTY(QString captureMagewellStatus READ captureMagewellStatus NOTIFY mediaStateChanged)
+    Q_PROPERTY(bool captureQcapDevice READ captureQcapDevice NOTIFY captureChanged)
+    Q_PROPERTY(QString captureQcapStatus READ captureQcapStatus NOTIFY captureChanged)
 
     // --- screen-capture dialog ---------------------------------------------
     Q_PROPERTY(QVariantList screenTargets READ screenTargets NOTIFY captureChanged)
@@ -877,6 +879,8 @@ public:
     bool captureForceSdr() const;
     bool captureMagewellDevice() const;
     QString captureMagewellStatus() const;
+    bool captureQcapDevice() const;
+    QString captureQcapStatus() const;
     void setCaptureForceSdr(bool value);
     bool captureFlipVertical() const;
     void setCaptureFlipVertical(bool value);

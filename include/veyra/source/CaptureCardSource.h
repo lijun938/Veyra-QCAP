@@ -141,6 +141,7 @@ private:
     void setFailure(const wchar_t* stage, long code);
     void closeGraph(bool stopped = false) noexcept;
     bool configureDevice(const SourceOpenDesc&);
+    bool configureQcap(const SourceOpenDesc&);
     bool configureDeckLink(const SourceOpenDesc&);
     bool connectDirectShowAudio(const SourceOpenDesc&);
     // Starts AVerMedia's in-process audio graph; false means "use DirectShow".

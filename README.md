@@ -1,3 +1,5 @@
+> 天创 710N1 适配、构建与验证见 [README-QCAP.md](README-QCAP.md)。
+
 > [!WARNING]
 > **Veyra 防骗公告 / Download security alert**
 >

@@ -366,6 +366,12 @@ bool QmlPlayerBridge::placeFullscreenWindow(QObject* object, const QString& disp
 }
 
 bool QmlPlayerBridge::setPreference(const QString& key, const QVariant& value) {
+    if(key==QLatin1String("qcapNativeCapture")){
+        if(captureQueryBusy()){emit notice(tr("请等待采集设备查询完成后再切换接口"),true);return false;}
+        if(impl_->openingSource||(impl_->snapshot.capture&&!impl_->engine.idle())){emit notice(tr("请先断开采集，再切换天创低延迟模式"),true);return false;}
+        if(captureQcapDevice())impl_->prefs["qcapNativeLastDevice"]=utf8Of(impl_->captureDevice);
+        else if(!impl_->captureDevice.empty())impl_->prefs["qcapDirectShowLastDevice"]=utf8Of(impl_->captureDevice);
+    }
     if(key==QLatin1String("blackmagicNativeCapture")){
         if(captureQueryBusy()){emit notice(tr("请等待采集设备查询完成后再切换接口"),true);return false;}
         if(captureBlackmagicDevice())impl_->prefs[source::decklink::isPath(impl_->captureDevice)?"blackmagicNativeLastDevice":"blackmagicDirectShowLastDevice"]=utf8Of(impl_->captureDevice);
@@ -403,7 +409,7 @@ bool QmlPlayerBridge::setPreference(const QString& key, const QVariant& value) {
         {"nisSharpness", {0, 100}}};
     static const QStringList flags{"recordHevc", "recordCfr", "recordAudio", "recordMic", "recordMicTrack", "replayEnabled", "subtitleEnabled", "subtitleBackground", "subtitleFit",
                                    "subtitleSecondLanguage", "audioForceStereo", "captureAudioMonitor", "captureHdmiPassthrough", "holdCompare",
-                                   "magewellLowLatency", "blackmagicNativeCapture", "captureShowAllFrameRates", "cinePillHidden", "exportStopsPlayback", "obsGameCapture", "autoResume", "startFullscreen", "fullscreenMemoryProtection", "prewarmEnhancement", "prewarmNgxCore", "processAtDisplaySize", "hdrFgCompatibility", "computeOnMonitorGpu", "deinterlace", "networkAutoReconnect",
+                                   "magewellLowLatency", "blackmagicNativeCapture", "qcapNativeCapture", "captureShowAllFrameRates", "cinePillHidden", "exportStopsPlayback", "obsGameCapture", "autoResume", "startFullscreen", "fullscreenMemoryProtection", "prewarmEnhancement", "prewarmNgxCore", "processAtDisplaySize", "hdrFgCompatibility", "computeOnMonitorGpu", "deinterlace", "networkAutoReconnect",
                                    // 设置 → 外观 → 启动动画 / 启动音乐 / 剔除遮罩（2.1.9）
                                    "introAnimation", "introMusic", "exclusionOverlay", "fullscreenFrameStats",
                                    "sourcePresetMemory", "playlistPinned", "fgBorderGuard", "fgAntiFlicker", "amdFlowPyramid", "amdFlowObject",
@@ -614,6 +620,11 @@ void QmlPlayerBridge::applyPreference(const QString& key) {
     }
     if(key==QLatin1String("captureShowAllFrameRates"))emit captureChanged();
     else if (key == QLatin1String("magewellLowLatency")) source::magewell::setLowLatencyPreference(impl_->prefBool("magewellLowLatency", false));
+    else if (key == QLatin1String("qcapNativeCapture")) {
+        source::qcap::setNativeCapturePreference(impl_->prefBool("qcapNativeCapture",false));
+        if(impl_->captureListed)refreshCaptureDevices();
+        emit captureChanged();
+    }
     else if (key == QLatin1String("blackmagicNativeCapture")) { if(impl_->captureListed)refreshCaptureDevices();emit captureChanged(); }
     else if (key == QLatin1String("language")) {
         const QString code = i18n::resolve(impl_->prefString("language"));

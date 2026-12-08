@@ -959,6 +959,7 @@ if(VEYRA_FFMPEG_ROOT AND EXISTS "${VEYRA_FFMPEG_ROOT}/include/libavformat/avform
     src/source/NativeCaptureSink.cpp
     src/source/MediaFileSource.cpp
     src/source/CaptureCardSource.cpp
+    src/source/QcapCapture.cpp
     src/source/DeckLinkCapture.cpp
     src/source/DeckLinkDriver.cpp
     src/source/ElgatoHdrControl.cpp
@@ -1069,6 +1070,19 @@ if(VEYRA_FFMPEG_ROOT AND EXISTS "${VEYRA_FFMPEG_ROOT}/include/libavformat/avform
   target_compile_features(veyra_decklink_tests PRIVATE cxx_std_20)
   target_compile_definitions(veyra_decklink_tests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
   target_link_libraries(veyra_decklink_tests PRIVATE veyra_sources)
+  # Tianchuang QCAP low-latency ingress. The fixture DLL proves the native ABI,
+  # frame ownership/length, PCM contract and shutdown without touching a card.
+  add_library(veyra_qcap_fake_sdk SHARED tests/unit/QcapFakeSdk.cpp)
+  set_target_properties(veyra_qcap_fake_sdk PROPERTIES OUTPUT_NAME "QCAP.X64" PREFIX ""
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/qcap-tests")
+  add_executable(veyra_qcap_tests tests/unit/QcapCaptureTests.cpp)
+  # The backend resolves QCAP.X64.DLL next to the executable, so the fixture and
+  # the test live together, away from the application's own output directory.
+  set_target_properties(veyra_qcap_tests PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/qcap-tests")
+  target_compile_features(veyra_qcap_tests PRIVATE cxx_std_20)
+  target_compile_definitions(veyra_qcap_tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+  target_link_libraries(veyra_qcap_tests PRIVATE veyra_sources ole32)
+  add_dependencies(veyra_qcap_tests veyra_qcap_fake_sdk)
   add_executable(veyra_screen_capture_tests tests/integration/ScreenCaptureTests.cpp)
   target_compile_features(veyra_screen_capture_tests PRIVATE cxx_std_20)
   target_compile_definitions(veyra_screen_capture_tests PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)

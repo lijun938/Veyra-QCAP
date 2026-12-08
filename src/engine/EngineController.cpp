@@ -33,6 +33,7 @@
 #include "veyra/engine/LiveContentLagReserve.h"
 #include "veyra/engine/RealtimePreviewScheduling.h"
 #include "veyra/engine/CaptureHalfRate.h"
+#include "AmeFgPolicy.h"
 #include "veyra/engine/ContentDedup.h"
 #include "veyra/engine/CapturePreviewClock.h"
 #include "veyra/engine/CaptureReconnectBudget.h"
@@ -2108,6 +2109,8 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
             unsigned previewFgMultiplier=options.fgMultiplier;
             // Live output hint (DisplayFgBudget.h): a status-line suggestion only.
             // VEYRA_TEST_DISPLAY_HZ=<hz> replaces the measured refresh for it.
+            AmeFgPolicy amePolicy;
+            bool lastAmeBypass=false;unsigned lastAmeMult=0;
             DisplayFgBudgetGate displayFgGate;
             // Adaptive multiplier (AdaptiveFgMultiplier.h, from PushFPS): per-pair multiplier from
             // the measured content rate, the configured one being the ceiling.
@@ -3080,7 +3083,7 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                 reset=true;pendingResetCause=pipeline::ResetReason::DeviceLost;captureSampler.reset();
                 {
                     std::lock_guard lock(mutex_);
-                    if(captureSource.info().videoDecodePath=="decklink")snapshot_.nominalSourceFps=captureSource.info().averageFps;
+                    if(physicalCapture)snapshot_.nominalSourceFps=captureSource.info().averageFps;
                 }
                 status(L"采集设备已重新连接，等待新画面");
             };
@@ -4105,7 +4108,7 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                     }
                 }
                 if(isScreen){std::lock_guard lock(mutex_);snapshot_.sourceNotice=screenSource.status();}
-                const bool nativeCapture=physicalCapture&&activeSource->info().videoDecodePath=="decklink";
+                const bool nativeCapture=physicalCapture&&(activeSource->info().videoDecodePath=="decklink"||activeSource->info().videoDecodePath=="qcap"||activeSource->info().videoDecodePath=="amesdk");
                 // An IPTV channel can insert an SDR segment before its HLG
                 // program. A later HEVC VUI may change without a new extent.
                 const bool networkHdrChanged=networkMedia&&!isCapture&&!isStream&&frame&&pkt.colorInfo.isHdrPath()!=gd.hdrInput;
@@ -4342,14 +4345,19 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                 if(halfRate&&captureSampler.setSkipRepeats(skipHalfRateRepeats))
                     veyra::log::info("capture-rate",std::format("revision={} mode={} samplerReset=1",
                         options.settings.revision,halfRateMode));
-                const bool dedupActive=isCapture&&!isImage&&!legacyCadence&&dedupContent(options.settings.content);
+                const bool ameFg=physicalCapture && activeSource->info().videoDecodePath=="amesdk" && options.fg &&
+                    !presentSinkFrameGeneration(options.settings.frameGenerationBackend);
+                const bool dedupActive=isCapture&&!isImage&&!legacyCadence&&(dedupContent(options.settings.content) ||
+                    (ameFg && !halfRate));
                 const bool captureCadenceRepair=cardTiming&&dedupActive&&contentRate==ContentRate::Auto&&
                     CaptureHalfRate::supported(activeSource->info().averageFps)&&options.fg&&
                     !presentSinkFrameGeneration(options.settings.frameGenerationBackend)&&!legacyAutoCaptureTiming&&
                     !legacyLivePacing&&adaptiveCapturePhase&&!options.settings.pacingRepair;
                 // The callback compares whole pictures only while dedup or the 60->30 phase needs them.
+                const bool ameFixedCadence=ameFg && halfRate && !skipHalfRateRepeats &&
+                    (options.settings.frameGenerationBackend==FrameGenerationBackend::Vfg || options.settings.frameGenerationBackend==FrameGenerationBackend::AmdVfg);
                 // Also retain first unread copy for 60->30 compatible mode (#401) so repeats don't overwrite the new frame.
-                if(physicalCapture)captureSource.setPictureCompare(dedupActive||halfRate,captureCadenceRepair||(halfRate&&skipHalfRateRepeats));
+                if(physicalCapture)captureSource.setPictureCompare(dedupActive||halfRate,ameFixedCadence||captureCadenceRepair||(halfRate&&skipHalfRateRepeats));
                 const bool hasDriverPts=!pkt.pts.isUnknown();
                 const int64_t driverPts100ns=hasDriverPts?pkt.pts.to100ns():0;
                 const auto capturePeriod=liveSourceInterval100ns(pipeline::Rational::unknown(),activeSource->info().averageFps);
@@ -4718,7 +4726,23 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                     snapshot_.displayFgSuggestion=hinted&&displayFgGate.valid()?displayFgGate.applied():0u;
                     snapshot_.displayFgRefreshHz=refreshHz;snapshot_.displayFgContentFps=contentFps;
                 }
-                {std::lock_guard lock(mutex_);snapshot_.previewFgMultiplier=previewFgMultiplier;}
+                double ameTarget=0;
+                if(ameFg){
+                    ameTarget=displayFgTestHz>0?displayFgTestHz:presenter->displayRefreshHz();
+                    if(presentationEffective.outputRate==OutputRateMode::Custom&&presentationEffective.customFps>0)
+                        ameTarget=ameTarget>0?std::min<double>(ameTarget,presentationEffective.customFps):presentationEffective.customFps;
+                }
+                auto ameChoice=amePolicy.update(ameFg?pairContentFps:0,ameTarget,previewFgMultiplier,historyReset||hardFrameReset);
+                const bool ameBypass=ameFg&&ameChoice.bypass;
+                if(ameFg){
+                    previewFgMultiplier=ameChoice.multiplier;
+                    if(lastAmeBypass!=ameBypass || lastAmeMult!=previewFgMultiplier){
+                        log::info("amesdk-fg",std::format("content={:.2f} target={:.2f} originalOnly={} multiplier={}",
+                            pairContentFps,ameTarget,ameBypass,ameBypass?1:previewFgMultiplier));
+                        lastAmeBypass=ameBypass;lastAmeMult=previewFgMultiplier;
+                    }
+                }
+                {std::lock_guard lock(mutex_);snapshot_.previewFgMultiplier=ameBypass?1:previewFgMultiplier;}
                 // A deduplicated packet spans the last kept frame. After OUR
                 // mailbox miss that duration includes missing inputs, so it must
                 // not stretch the next pair's scheduling phase and cause another
@@ -4874,6 +4898,7 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                     }
                     const auto presentP95=livePresentGpu.p95();
                     admitFg=[&,presentP95,captureQueuedGpuMs](const pipeline::FrameBatch& batch,bool warmingHistory){
+                        if(ameBypass) return pipeline::EnhanceGraph::FgDecision::Skip;
                         // Physical capture and PS5 delivery clocks are not
                         // guaranteed to match the host clock. Anchor each new
                         // input pair before enhancement, so a 59.94-vs-60Hz
@@ -5397,7 +5422,7 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                 // on; an invalid value leaves the static curve untouched.
                 presenter->setFrameDovi(pkt.dovi);
                 presenter->sourceProcessed(out.batch.identity);
-                if(out.fgReduced||previewFgMultiplier!=options.fgMultiplier){std::lock_guard lock(mutex_);snapshot_.previewFgMultiplier=out.fgReduced?2u:previewFgMultiplier;}
+                if(out.fgReduced||previewFgMultiplier!=options.fgMultiplier){std::lock_guard lock(mutex_);snapshot_.previewFgMultiplier=ameBypass?1u:(out.fgReduced?2u:previewFgMultiplier);}
                 reset=false;hasOutput=true;
                 const auto processDone=Clock::now();
                 if(physicalCapture&&veyra::log::verboseFrameLogs())veyra::log::info("capture-graph-sample",std::format("source={} epoch={} revision={} arrival={} start={} submitted={} slotWaitMs={:.6f}",pkt.sequence,out.batch.identity.epoch,out.batch.identity.settingsRevision,captureArrival,std::chrono::duration_cast<std::chrono::nanoseconds>(processStart.time_since_epoch()).count()/100,std::chrono::duration_cast<std::chrono::nanoseconds>(processDone.time_since_epoch()).count()/100,processSlotWaitMs));
@@ -5539,8 +5564,8 @@ void EngineController::run(HWND window,std::wstring path,PlayerOptions options,s
                     if(pairPacing||isStream){
                         // LiveFgRejectionHold: after a second of FG rejections the real frame goes
                         // out when ready. Admission above still used the FG phase.
-                        bool fgHeld=false;
-                        if(marginPair&&capturePairDecision){
+                        bool fgHeld=ameBypass;
+                        if(!ameBypass&&marginPair&&capturePairDecision){
                             const bool wasHeld=fgRejectionHold.held();
                             // A measuring probe while held is no admission (its dry run did not fit).
                             const bool admittedPair=(*capturePairDecision!=pipeline::EnhanceGraph::FgDecision::Skip&&

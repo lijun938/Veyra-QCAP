@@ -63,6 +63,7 @@ extern "C" {
 #include <libavutil/pixfmt.h>
 }
 #include "veyra/source/MagewellCapture.h"
+#include "veyra/source/QcapCapture.h"
 namespace veyra::source {
 using Microsoft::WRL::ComPtr;
 
@@ -797,6 +798,7 @@ struct CaptureCardSource::Impl:ISampleGrabberCB {
     pipeline::PictureReference pictureReference{1};
     std::unique_ptr<WasapiAudioInput> wasapi;
     std::unique_ptr<decklink::Capture> decklink;
+    std::unique_ptr<qcap::Capture> qcap;
     std::wstring audioError;
     AudioInputRecovery audioRecovery;
     SourceInfo info;CaptureMediaLayout layout;Clock::time_point lastFrame;
@@ -855,6 +857,15 @@ struct CaptureCardSource::Impl:ISampleGrabberCB {
     long driverBuffers=0;
     bool externalTimeAnchored=false;double externalTimeOffset=0;
     int64_t pendingNativePts100ns=0;
+    // Called under mutex. Retain only the first copy and only for one slot.
+    bool keepFirstUnread(const AVFrame* staged,bool clockBreak) const {
+        if(clockBreak || pendingRetained || !pending || pendingSequence!=received || !retainFirstUnread.load(std::memory_order_relaxed))
+            return false;
+        const auto* incoming=pipeline::captureUploadFrame(staged);
+        const auto* unread=pipeline::captureUploadFrame(pendingFrame);
+        return incoming && unread && incoming->pictureValid && unread->pictureValid &&
+               incoming->pictureRepeat && !unread->pictureRepeat && incoming->pictureId==unread->pictureId;
+    }
     void deliverExternal(const uint8_t* data,size_t bytes,double deviceSeconds,bool discontinuity,int64_t duration100ns=0,int64_t nativePts100ns=0){
         if(!acceptingSamples())return;
         const auto arrival=Clock::now();
@@ -874,13 +885,20 @@ struct CaptureCardSource::Impl:ISampleGrabberCB {
                 externalTimeAnchored=true;
             }
             const double time=deviceSeconds+externalTimeOffset;
-            std::swap(stagingFrame,pendingFrame);
+            const bool clockBreak=discontinuity || (received && captureClockBreak(lastCallbackTime,time,info.averageFps));
+            const bool retain=info.videoDecodePath=="amesdk" && keepFirstUnread(staged,clockBreak);
             if(pending)++dropped;
-            pendingDiscontinuity=captureDiscontinuity(pending,pendingDiscontinuity,discontinuity,received>0,lastCallbackTime,time,info.averageFps);
-            pending=true;pendingRetained=false;pendingTime=time;pendingArrival=arrival;
-            pendingNativePts100ns=nativePts100ns;
-            pendingSequence=received+1;lastCallbackTime=time;
-            pendingDuration=captureDuration(0,duration100ns,duration100ns>0,nominalDuration100ns);
+            if(retain){
+                ++retainedRepeats;
+                pendingRetained=true;
+            }else{
+                std::swap(stagingFrame,pendingFrame);
+                pendingDiscontinuity=captureDiscontinuity(pending,pendingDiscontinuity,discontinuity,received>0,lastCallbackTime,time,info.averageFps);
+                pending=true;pendingRetained=false;pendingTime=time;pendingArrival=arrival;pendingNativePts100ns=nativePts100ns;
+                pendingSequence=received+1;
+                pendingDuration=captureDuration(0,duration100ns,duration100ns>0,nominalDuration100ns);
+            }
+            lastCallbackTime=time;
             if(!received)firstArrival=arrival;
             ++received;latestArrival=arrival;
             recentArrivals.push_back(arrival);
@@ -1150,13 +1168,7 @@ struct CaptureCardSource::Impl:ISampleGrabberCB {
                         // A repeat of the unread first copy would delay the
                         // same picture by a full slot. Keep it for one callback;
                         // on a longer backlog the mailbox still takes the latest.
-                        if(!pendingRetained&&pending&&pendingSequence==received&&!driverBreak&&!clockBreak&&
-                           retainFirstUnread.load(std::memory_order_relaxed)){
-                            const auto* incoming=pipeline::captureUploadFrame(staged);
-                            const auto* unread=pipeline::captureUploadFrame(pendingFrame);
-                            retain=incoming&&unread&&incoming->pictureValid&&unread->pictureValid&&incoming->pictureRepeat&&
-                                !unread->pictureRepeat&&incoming->pictureId==unread->pictureId;
-                        }
+                        retain=keepFirstUnread(staged,driverBreak||clockBreak);
                         if(!retain&&skippedRepeatCopy){
                             // Pending state changed while unlocked; finish copying pixels while
                             // preserving the valid picture comparison metadata on staged.
@@ -1245,6 +1257,8 @@ std::vector<CaptureDevice> CaptureCardSource::deviceDetails(bool audio,bool incl
         result.push_back(std::move(device));
     }
     if(!audio)for(auto& device:decklink::devices())result.push_back({std::move(device.name),std::move(device.path),true,false});
+    if(!audio&&qcap::nativeCapturePreference())for(auto& device:qcap::devices())
+        result.push_back({std::move(device.name),std::move(device.path),true,false});
     if(audio)for(auto& endpoint:WasapiAudioInput::devices())result.push_back({std::move(endpoint.name),std::move(endpoint.id),false,true});
     return result;
 }
@@ -1662,7 +1676,7 @@ std::vector<CaptureFormat> enumerateFormats(IAMStreamConfig* config,bool preferD
     return out;
 }
 std::vector<CaptureFormat> CaptureCardSource::formats(unsigned device){
-    const auto details=deviceDetails();if(device<details.size()&&decklink::isPath(details[device].path))return formatsByPath(details[device].path);
+    const auto details=deviceDetails();if(device<details.size()&&(decklink::isPath(details[device].path)||qcap::isPath(details[device].path)))return formatsByPath(details[device].path);
     ComPtr<IGraphBuilder> g;ComPtr<ICaptureGraphBuilder2>b;ComPtr<IBaseFilter>f;ComPtr<IAMStreamConfig>c;if(!configuration(device,g,b,f,c))return {};
     const auto list=monikers(false);const auto name=device<list.size()?propertyString(list[device].Get(),L"FriendlyName"):L"";
     ComPtr<IPin> pin;dshow::findCaptureVideoPin(f.Get(),pin);
@@ -1671,6 +1685,22 @@ std::vector<CaptureFormat> CaptureCardSource::formats(unsigned device){
 std::vector<CaptureFormat> CaptureCardSource::formatsByPath(std::wstring_view devicePath,CaptureFormatQueryInfo* query,
         std::wstring_view preferredKey,std::wstring_view requestedResolution){
     if(query)*query={};
+    if(qcap::isPath(devicePath)){
+        std::vector<CaptureFormat> out;
+        int index=0;
+        for(const auto& mode:qcap::modes(devicePath))out.push_back({index++,mode.width,mode.height,mode.fps,
+            std::format(L"{} x {} @ {:.3f} fps · YUY2 · QCAP 低延迟",mode.width,mode.height,mode.fps),mode.key,1,0,false,L"YUY2",L"逐行",false,captureFrameInterval(mode.fps),mode.width<=3840&&mode.height<=2160});
+        if(query){query->advertised=out.size();if(out.empty()){query->code=E_FAIL;query->stage=qcap::statusText();}}
+        if (std::any_of(out.begin(), out.end(), [](const auto& f) { return f.supported; })) {
+            // Keep legacy numeric mode indices intact. Auto has a stable key of its own.
+            out.push_back({index, 0, 0, 0, L"自动跟随输入 · QCAP 低延迟", L"qcap:auto",
+                           0, 0, false, L"YUY2", L"逐行", false, 0, true, true});
+            if(devicePath.starts_with(L"qcap://SC0710"))
+                out.push_back({index+1,0,0,0,L"AMESDK 直通 · 自动跟随输入",L"ame:auto",
+                    0,0,false,L"YUY2 · AMESDK",L"逐行",false,0,true,true});
+        }
+        return out;
+    }
     if(decklink::isPath(devicePath)){
         std::vector<CaptureFormat> out;
         for(const auto& device:decklink::devices())if(device.path==devicePath&&device.autoDetection)
@@ -1690,6 +1720,7 @@ std::vector<CaptureFormat> CaptureCardSource::formatsByPath(std::wstring_view de
 }
 bool CaptureCardSource::showDeviceProperties(std::wstring_view devicePath,uintptr_t owner,bool inputSelector,std::wstring& error,std::wstring* changedFormatKey){
     error.clear();if(changedFormatKey)changedFormatKey->clear();
+    if(qcap::isPath(devicePath)){error=L"QCAP 使用此面板选择的 YUY2 格式；如需修改采集卡驱动输入，请关闭采集后使用厂商工具。";return false;}
     if(decklink::isPath(devicePath)){error=L"请在视频输入设备列表选择这张 BMD 卡对应的 HDMI/SDI 输入口，再选择自动检测或匹配信号的手动制式。Driver 条目保留驱动当前输入。";return false;}
     ComPtr<IGraphBuilder> graph;ComPtr<ICaptureGraphBuilder2> builder;ComPtr<IBaseFilter> device;ComPtr<IAMStreamConfig> config;
     if(!configuration(devicePath,graph,builder,device,config)){error=L"无法打开驱动设置；请先断开采集并关闭占用设备的应用。";return false;}
@@ -1786,6 +1817,66 @@ sink::CaptureAudioState CaptureCardSource::audioState()const{
 }
 bool CaptureCardSource::open(const SourceOpenDesc& desc){return configure(desc)&&start();}
 bool CaptureCardSource::compressedVideo()const{return p_->compressedPath;}
+bool CaptureCardSource::configureQcap(const SourceOpenDesc& desc){
+    auto& p=*p_;CaptureSelection selection;if(!parseCapturePath(desc.path,selection))return false;
+    if(!qcap::nativeCapturePreference()){error_=L"请先在采集卡设置里开启天创低延迟模式，再选择 QCAP 设备和格式。";return false;}
+    const bool ame=selection.formatKey==L"ame:auto";
+    const bool followInput=ame || selection.formatKey==L"qcap:auto";
+    const auto formats=followInput?std::vector<CaptureFormat>{}:formatsByPath(selection.videoPath);
+    const auto* selected=selectCaptureFormat(formats,selection.format,selection.formatKey);
+    if(!followInput&&(!selected||!selected->supported)){error_=L"QCAP 格式已失效，请刷新后重新选择逐行 YUY2 格式。";return false;}
+    const std::wstring modeKey=followInput?selection.formatKey:selected->key;
+    p.qcap=std::make_unique<qcap::Capture>();
+    if(!p.qcap->configure(selection.videoPath,modeKey,selection.audio==kCaptureAudioFromVideoDevice)){
+        error_=p.qcap->error();p.qcap.reset();return false;
+    }
+    const auto input=p.qcap->contract();
+    if(!input.width||!input.height||input.width>3840||input.height>2160||input.width%2||input.stride!=input.width*2||
+       input.bytes!=size_t(input.stride)*input.height||input.duration100ns<=0){
+        error_=L"QCAP 返回了不支持的 YUY2 布局或帧率。";p.qcap.reset();return false;
+    }
+    p.layout={};auto& layout=p.layout;layout.width=input.width;layout.height=input.height;
+    layout.rowBytes=layout.stride=input.stride;layout.sampleBytes=input.bytes;layout.duration=input.duration100ns;
+    layout.packing=CapturePacking::Yuy2;layout.format=AV_PIX_FMT_YUYV422;
+    AVFrame metadata{};metadata.format=layout.format;metadata.width=int(input.width);metadata.height=int(input.height);
+    layout.color=pipeline::resolveFrameColor(metadata);
+    // QCAP has no HDMI colour metadata contract here. Use the same explicitly
+    // assumed SDR policy as DirectShow capture and preserve the user's range.
+    layout.color.transfer=pipeline::TransferFunction::SRGB;layout.color.transferAssumed=true;layout.color.preserveSdrCodeValues=true;
+    applyCaptureColorOverride(layout.color,selection.colorOverride);
+    if(layout.color.isHdrPath()){error_=L"此 QCAP 接入仅支持 8 位 SDR YUY2，请关闭 HDR 或使用原采集接口。";p.qcap.reset();return false;}
+    p.info={};p.info.kind=pipeline::SourceKind::CaptureCard;p.info.width=input.width;p.info.height=input.height;
+    p.info.displayAspect=double(input.width)/input.height;p.info.duration=pipeline::Rational::unknown();p.info.color=layout.color;
+    p.info.averageFps=1e7/double(input.duration100ns);p.info.nominalRateNum=10000000;p.info.nominalRateDen=int(input.duration100ns);
+    p.info.timestampQuantum=1e-7;p.info.videoDecodePath=ame?"amesdk":"qcap";p.info.videoPixelFormatName="YUY2";
+    if(!followInput && selection.requestedFps>0&&!captureFrameRateMatches(selection.requestedFps,layout.duration)){
+        error_=std::format(L"QCAP 实际格式为 {:.3f} FPS，与请求的 {:.3f} FPS 不一致；请重新选择格式或把设备帧率设为 0。",p.info.averageFps,selection.requestedFps);p.qcap.reset();return false;
+    }
+    // QCAP video and PCM timestamps use the same SDK clock. Do not rebase one
+    // stream independently or let a DirectShow graph capture the video too.
+    p.nominalDuration100ns=layout.duration;p.externalTimeAnchored=true;p.externalTimeOffset=0;
+    if(!p.allocateFrames(desc)){error_=L"QCAP 采集帧缓冲分配失败";return false;}
+    if(selection.audio==kCaptureAudioFromVideoDevice){
+        const auto pcm=p.qcap->audioFormat();
+        if(pcm.channels>=1&&pcm.channels<=2&&(pcm.bitsPerSample==16||pcm.bitsPerSample==24||pcm.bitsPerSample==32)&&pcm.sampleRate>=8000&&pcm.sampleRate<=192000){
+            WAVEFORMATEX wave{};wave.wFormatTag=WAVE_FORMAT_PCM;wave.nChannels=WORD(pcm.channels);wave.nSamplesPerSec=pcm.sampleRate;
+            wave.wBitsPerSample=WORD(pcm.bitsPerSample);wave.nBlockAlign=WORD(pcm.channels*(pcm.bitsPerSample/8));wave.nAvgBytesPerSec=wave.nBlockAlign*wave.nSamplesPerSec;
+            p.audioSession=std::make_unique<sink::CaptureAudioSession>();
+            if(!p.audioSession->configure(wave,sizeof(wave))){p.audioSession.reset();p.audioError=L"QCAP PCM 音频配置失败；视频继续运行";}
+        }else p.audioError=L"QCAP 未提供可解析的单声道或立体声 PCM；视频继续运行，请将主机音频设为线性 PCM 立体声，或选择 WASAPI 输入。";
+    }else if(captureAudioIsWasapi(selection.audio)){
+        p.wasapi=std::make_unique<WasapiAudioInput>();
+        if(!p.wasapi->configure(selection.audioPath,selection.audio==kCaptureAudioVirtualSpeaker)){p.wasapi.reset();p.audioError=L"WASAPI 音频端点无效；QCAP 视频继续运行";}
+    }else if(selection.audio>=0){
+        HRESULT hr=CoCreateInstance(CLSID_FilterGraph,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&p.graph));
+        if(SUCCEEDED(hr))hr=CoCreateInstance(CLSID_CaptureGraphBuilder2,nullptr,CLSCTX_INPROC_SERVER,IID_PPV_ARGS(&p.builder));
+        if(SUCCEEDED(hr))hr=p.builder->SetFiltergraph(p.graph.Get());
+        if(SUCCEEDED(hr)&&connectDirectShowAudio(desc))hr=p.graph.As(&p.control);else if(SUCCEEDED(hr))hr=E_FAIL;
+        if(FAILED(hr))p.audioError=L"独立采集音频配置失败；QCAP 视频继续运行";
+    }
+    p.configured=true;reconnectDesc_=desc;reconnectFormat_=modeKey;reconnectInfo_=p.info;
+    return true;
+}
 bool CaptureCardSource::configureDeckLink(const SourceOpenDesc& desc){
     auto& p=*p_;CaptureSelection selection;if(!parseCapturePath(desc.path,selection))return false;
     const auto formats=formatsByPath(selection.videoPath);
@@ -1882,6 +1973,7 @@ bool CaptureCardSource::configureDevice(const SourceOpenDesc& desc) {
         }
         p.deviceLease = lease;
     }
+    if(selection.stable&&qcap::isPath(selection.videoPath))return configureQcap(desc);
     if(selection.stable&&decklink::isPath(selection.videoPath))return configureDeckLink(desc);
     p.interfaceMonitor.watch(devicePath);
     HRESULT configured = S_OK;
@@ -2762,7 +2854,7 @@ if(surroundPins.empty()&&audioTypes.empty()&&(!allowBitstream||bitstreamTypes.em
     return connectedAudio;
 }
 bool CaptureCardSource::start(){
-    auto& p=*p_;if(p.info.opened)return true;if(!p.configured||(!p.control&&!p.decklink))return false;
+    auto& p=*p_;if(p.info.opened)return true;if(!p.configured||(!p.control&&!p.decklink&&!p.qcap))return false;
     if(p.cancelled&&p.cancelled->load())return false;
     DriverCall driver(*this, CaptureDriverStage::Run);
     p.deliveryPaused=false;
@@ -2773,6 +2865,16 @@ bool CaptureCardSource::start(){
     // Never poll DirectShow PCM recovery when no DirectShow PCM session was
     // established (e.g. initial audio bind failed or HDMI bitstream passthrough).
     if(!p.audioSession)p.audioRecovery.disable();
+    if(p.qcap){
+        if(p.control){const HRESULT hr=p.control->Run();log::info("qcap-audio",std::format("Run separate audio hr=0x{:08X}",uint32_t(hr)));}
+        p.lastFrame=Impl::Clock::now();
+        p.info.opened=p.qcap->start([&p](const qcap::Frame& frame){p.deliverExternal(frame.data,frame.bytes,double(frame.pts100ns)/1e7,frame.discontinuity,frame.duration100ns,frame.pts100ns);},
+            [&p](const void* data,size_t bytes,int64_t pts){if(p.audioSession)p.audioSession->push(data,bytes,double(pts)/10000,false);});
+        if(!p.info.opened){error_=p.qcap->error();return false;}
+        if(p.wasapi&&!p.wasapi->start())p.audioError=L"WASAPI 音频启动失败；QCAP 视频继续运行";
+        log::info("qcap",std::format("capture started actual={}x{} nominalFps={:.3f} mailbox=1",p.info.width,p.info.height,p.info.averageFps));
+        return true;
+    }
     if(p.decklink){
         if(p.control){const HRESULT hr=p.control->Run();log::info("decklink-audio",std::format("Run separate audio hr=0x{:08X}",uint32_t(hr)));}
         p.info.opened=p.decklink->start([&p](const decklink::Frame& frame){p.deliverExternal(frame.data,frame.bytes,double(frame.pts100ns)/1e7,false,frame.duration100ns,frame.pts100ns);},
@@ -3046,8 +3148,9 @@ bool CaptureCardSource::reconnect(float gain,unsigned syncMode,int offsetMs){
     p_->pauseDelivery();
     // Stop callbacks before carrying counters into the next device session.
     // Never hold the mailbox lock while DirectShow Stop waits for a callback.
-    if (p_->decklink || p_->magewell || p_->control) {
+    if (p_->qcap || p_->decklink || p_->magewell || p_->control) {
         DriverCall driver(*this, CaptureDriverStage::Stop);
+        if (p_->qcap) p_->qcap->stop();
         if (p_->decklink) p_->decklink->stop();
         if (p_->magewell) p_->magewell->stop();
         if (p_->control) {
@@ -3064,9 +3167,10 @@ bool CaptureCardSource::reconnect(float gain,unsigned syncMode,int offsetMs){
     closeGraph(true);
     if (cancelled()) return false;
     CaptureFormatQueryInfo query;
-    int format = -1;
+    const bool followQcap = qcap::isPath(selection.videoPath);
+    int format = followQcap ? 0 : -1;
     bool hasFormats = false;
-    {
+    if (!followQcap) {
         DriverCall driver(*this, CaptureDriverStage::Enumerate);
         const auto formats = formatsByPath(selection.videoPath, &query, key);
         hasFormats = !formats.empty();
@@ -3081,9 +3185,11 @@ bool CaptureCardSource::reconnect(float gain,unsigned syncMode,int offsetMs){
         return false;
     }
     auto reopen=desc;reopen.path=std::format(L"capture2:{}:{}:{}:{}:{}",encodePath(selection.videoPath),format,selection.audio,encodePath(selection.audioPath),selection.colorOverride);
-    reopen.path+=capturePathOptions(selection.requestedFps,encodePath(key),selection.audioChannels);
+    // A stable device identity is retained; the old mode key and requested FPS
+    // must not pin a new HDMI timing to the previous session's contract.
+    reopen.path+=capturePathOptions(followQcap?0:selection.requestedFps,encodePath(followQcap && key!=L"ame:auto"?L"qcap:auto":key),selection.audioChannels);
     bool ok=configure(reopen);
-    if(ok&&!decklink::isPath(selection.videoPath)){const auto& current=p_->info;
+    if(ok&&!followQcap&&!decklink::isPath(selection.videoPath)){const auto& current=p_->info;
         ok=current.width==expected.width&&current.height==expected.height&&captureFrameRateMatches(expected.averageFps,p_->layout.duration)&&current.color.pixelFormat==expected.color.pixelFormat&&
            current.color.transfer==expected.color.transfer&&current.color.matrix==expected.color.matrix&&current.color.primaries==expected.color.primaries&&
            current.color.range==expected.color.range&&current.color.displayReferred709==expected.color.displayReferred709&&current.color.preserveSdrCodeValues==expected.color.preserveSdrCodeValues;
@@ -3139,6 +3245,7 @@ SourceReadStatus CaptureCardSource::tryRead(pipeline::FramePacket& packet,const 
 SourceReadStatus CaptureCardSource::readWithWait(pipeline::FramePacket& packet,const AVFrame** frame,unsigned milliseconds,bool allowDriverFallback){auto& p=*p_;*frame=nullptr;if(!p.info.opened)return SourceReadStatus::Error;
     p.interfaceMonitor.flush();
     if(p.decklink&&p.decklink->needsReopen()){error_=p.decklink->error();log::warn("decklink-reconnect",narrowForLog(error_));return SourceReadStatus::Error;}
+    if(p.qcap&&p.qcap->needsReopen()){error_=p.qcap->error();log::warn("qcap-reconnect",narrowForLog(error_));return SourceReadStatus::Error;}
     if(videoFallbackNeeded()){
         // The player sees Waiting and dispatches the fallback to its driver
         // owner. Synchronous capture probes retain their existing contract.
@@ -3229,7 +3336,7 @@ SourceReadStatus CaptureCardSource::readWithWait(pipeline::FramePacket& packet,c
         colorInfo=resolveCompressedCaptureColor(*delivered,p.layout.color,p.compressedRangeOverride);
         if(delivered->format==AV_PIX_FMT_D3D12&&colorInfo.pixelFormat==pipeline::SourcePixelFormat::Unknown)colorInfo.pixelFormat=pipeline::SourcePixelFormat::NV12;
     }
-    delivered->pts=p.decklink?nativeTime100ns:static_cast<int64_t>(time*10000000);delivered->duration=duration.isUnknown()?0:duration.to100ns();delivered->time_base={1,10000000};packet={};packet.pts={delivered->pts,10000000};packet.duration=duration;packet.colorInfo=colorInfo;packet.sourceKind=pipeline::SourceKind::CaptureCard;packet.sequence=sequence;packet.flags=flags;packet.sourceEpoch=1;
+    delivered->pts=(p.decklink||p.qcap)?nativeTime100ns:static_cast<int64_t>(time*10000000);delivered->duration=duration.isUnknown()?0:duration.to100ns();delivered->time_base={1,10000000};packet={};packet.pts={delivered->pts,10000000};packet.duration=duration;packet.colorInfo=colorInfo;packet.sourceKind=pipeline::SourceKind::CaptureCard;packet.sequence=sequence;packet.flags=flags;packet.sourceEpoch=1;
     packet.sequence+=receivedOffset_;packet.sourceEpoch=epoch_;
     packet.arrivalHost100ns=std::chrono::duration_cast<std::chrono::nanoseconds>(p.readArrival.time_since_epoch()).count()/100;
     if(log::verboseFrameLogs())log::info("capture-read-sample",std::format("source={} arrival={} read={} width={} height={} format={}",packet.sequence,packet.arrivalHost100ns,std::chrono::duration_cast<std::chrono::nanoseconds>(Impl::Clock::now().time_since_epoch()).count()/100,delivered->width,delivered->height,delivered->format));
@@ -3241,8 +3348,9 @@ void CaptureCardSource::closeGraph(bool stopped)noexcept{
     auto& p=*p_;
     p.pauseDelivery();
     // Native stop detaches and joins callbacks before freeing mailbox/audio.
-    if (!stopped && (p.decklink || p.magewell || p.control)) {
+    if (!stopped && (p.qcap || p.decklink || p.magewell || p.control)) {
         DriverCall driver(*this, CaptureDriverStage::Stop);
+        if (p.qcap) p.qcap->stop();
         if (p.decklink) p.decklink->stop();
         if (p.magewell) p.magewell->stop();
         if (p.control) {
@@ -3250,13 +3358,15 @@ void CaptureCardSource::closeGraph(bool stopped)noexcept{
             if (FAILED(hr)) log::error("capture-close", std::format("Stop failed hr=0x{:08X}; releasing graph", uint32_t(hr)));
         }
     }
-    DriverCall release(*this, (p.graph || p.decklink || p.magewell) ? CaptureDriverStage::Release : driverStage_);
+    DriverCall release(*this, (p.qcap || p.graph || p.decklink || p.magewell) ? CaptureDriverStage::Release : driverStage_);
     if(p.info.opened){
         std::lock_guard lock(p.mutex);
         const double lastFrameAge=p.sequence?std::chrono::duration<double,std::milli>(Impl::Clock::now()-p.lastFrame).count():-1.0;
+        if(p.info.videoDecodePath=="amesdk")log::info("ame-cadence",std::format("retainedFirstCopies={}",p.retainedRepeats));
         log::info("capture-session",std::format("end received={} delivered={} dropped={} lastFrameAgeMs={:.2f}",
                                                 p.received,p.sequence,p.dropped,lastFrameAge));
     }
+    p.qcap.reset();
     p.decklink.reset();
     p.magewell.reset();
     if(p.grab){const HRESULT hr=p.grab->SetCallback(nullptr,0);if(FAILED(hr))log::error("capture-close",std::format("detach callback hr=0x{:08X}",uint32_t(hr)));}

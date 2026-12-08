@@ -386,12 +386,28 @@ bool VideoPresenter::preparedStillCurrent(){
     if(!sink_.currentBackBuffer(&index)||index!=prepared_.backBuffer)return false;
     return SUCCEEDED(presentationDevice_?presentationDevice_->GetDeviceRemovedReason():S_OK);
 }
+void VideoPresenter::updateHudSurface(ID3D12Device* device) {
+    if(!previewHud_||!previewHud_->enabled)return;
+    const auto width=sink_.bufferWidth(),height=sink_.bufferHeight();
+    if(hudSurface_&&hudSurface_->device.Get()==device&&hudSurface_->width==width&&hudSurface_->height==height)return;
+    auto surface=std::make_shared<PreviewHud::Surface>();
+    surface->device=device;surface->width=width;surface->height=height;
+    hudSurface_=surface;
+    previewHud_->surface.store(std::move(surface));
+}
+std::shared_ptr<const PreviewHud::Frame> VideoPresenter::currentHudFrame()const {
+    if(!previewHud_||!previewHud_->enabled||!hudSurface_)return {};
+    auto frame=previewHud_->frame.load();
+    if(frame&&frame->surface==hudSurface_)return frame;
+    return {};
+}
+
 bool VideoPresenter::present(gfx::D3D12DeviceContext& ctx,gfx::CommandSlotRing& sharedRing,pipeline::EnhanceGraph& graph,unsigned slot,bool generated,bool referencesValid,int comparison,bool baseReference,float split,pipeline::FrameIdentity identity,PreviewView view,int64_t sourcePts100ns,bool retainUnchanged,int64_t pacingOffset100ns) {
     if(prepared_.valid){
         const bool same=!retainUnchanged&&!(capture_&&capture_->blocksPrepareAhead())&&prepared_.slot==slot&&prepared_.generated==generated&&prepared_.referencesValid==referencesValid&&
             prepared_.comparison==comparison&&prepared_.baseReference==baseReference&&prepared_.split==split&&
             prepared_.identity==identity&&prepared_.view==view&&prepared_.pts==sourcePts100ns&&
-            prepared_.retained.frameStatsCorner==frameStatsCorner_;
+            prepared_.retained.frameStatsCorner==frameStatsCorner_&&prepared_.retained.hudRevision==hudRevision();
         if(same&&preparedStillCurrent()){
             // P1: the blit is already on the GPU; only the flip is left.
             const auto p=prepared_;prepared_.valid=false;++preblitFlips_;
@@ -410,7 +426,7 @@ bool VideoPresenter::prepareAhead(gfx::D3D12DeviceContext& ctx,gfx::CommandSlotR
     if(prepared_.valid){
         if(prepared_.slot==slot&&prepared_.generated==generated&&prepared_.identity==identity&&prepared_.view==view&&
            prepared_.comparison==comparison&&prepared_.referencesValid==referencesValid&&prepared_.pts==sourcePts100ns&&
-           prepared_.retained.frameStatsCorner==frameStatsCorner_)return true;
+           prepared_.retained.frameStatsCorner==frameStatsCorner_&&prepared_.retained.hudRevision==hudRevision())return true;
         prepared_.valid=false;++preblitDiscards_;
     }
     if(!presentationQueue_||sink_.xess()||comparison||(capture_&&capture_->blocksPrepareAhead())||
@@ -613,9 +629,11 @@ bool VideoPresenter::presentImpl(gfx::D3D12DeviceContext& ctx,gfx::CommandSlotRi
         ++doviExpandCount;
     }
     const bool traceDovi=latestDovi_.valid&&envTraceDovi;
-    const RetainedFrame retained{graph.presentationReadyFenceObject(slot,generated),graph.presentationReadyFence(slot,generated),
+    updateHudSurface(ctx.device());
+    auto hud=currentHudFrame();
+    RetainedFrame retained{graph.presentationReadyFenceObject(slot,generated),graph.presentationReadyFence(slot,generated),
         slot,unsigned(rc.right),unsigned(rc.bottom),generated,referencesValid,baseReference,IsWindowVisible(window_)!=FALSE,
-        comparison,split,view,identity,MonitorFromWindow(window_,MONITOR_DEFAULTTONEAREST),graph.hdrOutput()?effective:HdrCurveSettings{},frameStatsCorner_};
+        comparison,split,view,identity,MonitorFromWindow(window_,MONITOR_DEFAULTTONEAREST),graph.hdrOutput()?effective:HdrCurveSettings{},frameStatsCorner_,hud?hud->revision:0};
     // Pausing keeps the last flip-model buffer visible. Re-submit only when
     // its producer fence, view, comparison, visibility, monitor or size changes.
     // Deferred resize must keep polling until the actual buffers match.
@@ -635,6 +653,7 @@ bool VideoPresenter::presentImpl(gfx::D3D12DeviceContext& ctx,gfx::CommandSlotRi
         // valid buffers and let DXGI scale them until a later resize succeeds.
         if(!sink_.currentBackBuffer()||FAILED(ctx.device()->GetDeviceRemovedReason()))return false;
         if(!refresh(ctx.device()))return false;lastResize_=now;xessWasEnabled_=false;
+        updateHudSurface(ctx.device());hud=currentHudFrame();retained.hudRevision=hud?hud->revision:0;
         metadataDirty_=true;
     }
     applyHdrMetadata(graph,hdrMetadata,effective,identity);
@@ -652,6 +671,9 @@ bool VideoPresenter::presentImpl(gfx::D3D12DeviceContext& ctx,gfx::CommandSlotRi
         if(FAILED(hr)){veyra::log::error("present",std::format("producer handoff wait hr=0x{:X}",unsigned(hr)));return false;}
     }
     Status st=Status::Ok;uint32_t commandSlot=0;auto* list=ring.acquireNext(commandSlot,st);if(!list)return false;
+    hudPass_.beginSlot(commandSlot);
+    if(hud&&!hudPass_.prepare(ctx.device(),graph.outputFormat(),ring.slotCount()))hud.reset();
+    bool hudDrawn=false;
     reflex_.blitStart(reflexFrame);
     gpuTimer_.frame(identity.sourceFrameId?identity:pipeline::FrameIdentity{0,0,submittedCount()+1},fence);gpuTimer_.mark(list,diagnostics::GpuStage::Blit);
     uint32_t backBufferIndex=0;
@@ -685,7 +707,7 @@ bool VideoPresenter::presentImpl(gfx::D3D12DeviceContext& ctx,gfx::CommandSlotRi
         list->ResourceBarrier(2,copyBarriers);
         list->CopyResource(bb,source);
         const bool overlayReady=frameStatsCorner_>=0&&frameStats_.prepare(ctx.device(),graph.outputFormat());
-        if(overlayReady){
+        if(overlayReady||hud){
             copyBarriers[0].Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_SOURCE;
             copyBarriers[0].Transition.StateAfter=D3D12_RESOURCE_STATE_COMMON;
             copyBarriers[1].Transition.StateBefore=D3D12_RESOURCE_STATE_COPY_DEST;
@@ -694,7 +716,8 @@ bool VideoPresenter::presentImpl(gfx::D3D12DeviceContext& ctx,gfx::CommandSlotRi
             const D3D12_CPU_DESCRIPTOR_HANDLE rtv{rtvs_->GetCPUDescriptorHandleForHeapStart().ptr+size_t(backBufferIndex)*inc_};
             const D3D12_VIEWPORT viewport{0,0,float(bufferWidth),float(bufferHeight),0,1};
             list->RSSetViewports(1,&viewport);
-            frameStats_.draw(list,rtv,bufferWidth,bufferHeight,frameStatsCorner_);
+            if(hud)hudDrawn=hudPass_.draw(ctx.device(),list,bb,rtv,*hud,commandSlot,false);
+            if(overlayReady)frameStats_.draw(list,rtv,bufferWidth,bufferHeight,frameStatsCorner_);
             D3D12_RESOURCE_BARRIER done{};
             done.Type=D3D12_RESOURCE_BARRIER_TYPE_TRANSITION;
             done.Transition={bb,D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES,D3D12_RESOURCE_STATE_RENDER_TARGET,D3D12_RESOURCE_STATE_PRESENT};
@@ -851,7 +874,7 @@ bool VideoPresenter::presentImpl(gfx::D3D12DeviceContext& ctx,gfx::CommandSlotRi
         }
     }
     const bool overlayReady=frameStatsCorner_>=0&&frameStats_.prepare(ctx.device(),graph.outputFormat());
-    if(overlayReady&&sink_.xess()&&!exclusionUiEnabled_&&!xessFrameStatsFailed_){
+    if((overlayReady||hud)&&sink_.xess()&&!exclusionUiEnabled_&&!xessFrameStatsFailed_){
         xessFrameStatsFailed_=!ensureXessUiSurfaces(ctx.device(),bb->GetDesc());
         if(!xessFrameStatsFailed_){
             pipeline::StateTracker clean;
@@ -864,6 +887,8 @@ bool VideoPresenter::presentImpl(gfx::D3D12DeviceContext& ctx,gfx::CommandSlotRi
         }
     }
     overlayCorner=overlayReady&&!xessFrameStatsFailed_?frameStatsCorner_:-1;
+    if(hud&&(!sink_.xess()||!xessFrameStatsFailed_))
+        hudDrawn=hudPass_.draw(ctx.device(),list,renderTarget,rtv,*hud,commandSlot,false);
     frameStats_.draw(list,rtv,bufferWidth,bufferHeight,overlayCorner);
     for(auto& b:barriers)std::swap(b.Transition.StateBefore,b.Transition.StateAfter);
     if(copyBeforePresent_)barriers[1].Transition.StateAfter=D3D12_RESOURCE_STATE_COPY_SOURCE;
@@ -1013,6 +1038,7 @@ bool VideoPresenter::presentImpl(gfx::D3D12DeviceContext& ctx,gfx::CommandSlotRi
                     size_t(pipeline::kOutputPoolSlots+4+slot)*pass_.increment});
                 list->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
                 list->DrawInstanced(3,1,0,0);
+                if(hudDrawn)hudPass_.draw(ctx.device(),list,ui,uiRtv,*hud,commandSlot,true);
                 frameStats_.draw(list,uiRtv,bufferWidth,bufferHeight,overlayCorner);
                 uiState.transition(list,sourceUi,D3D12_RESOURCE_STATE_COMMON);
                 uiState.transition(list,ui,D3D12_RESOURCE_STATE_COMMON);
@@ -1033,13 +1059,14 @@ bool VideoPresenter::presentImpl(gfx::D3D12DeviceContext& ctx,gfx::CommandSlotRi
                 list->DrawInstanced(3,1,0,0);
                 uiState.transition(list,sourceHudless,D3D12_RESOURCE_STATE_COMMON);
                 uiState.transition(list,hudless,D3D12_RESOURCE_STATE_COMMON);
-            }else if(overlayCorner>=0){
+            }else if(overlayCorner>=0||hudDrawn){
                 ui=exclusionUiTarget_.Get();hudless=exclusionHudlessTarget_.Get();
                 pipeline::StateTracker uiState;
                 uiState.transition(list,ui,D3D12_RESOURCE_STATE_RENDER_TARGET);
                 const D3D12_CPU_DESCRIPTOR_HANDLE uiRtv{rtvs_->GetCPUDescriptorHandleForHeapStart().ptr+size_t(5)*inc_};
                 const float transparent[4]{};
                 list->ClearRenderTargetView(uiRtv,transparent,0,nullptr);
+                if(hudDrawn)hudPass_.draw(ctx.device(),list,ui,uiRtv,*hud,commandSlot,true);
                 frameStats_.draw(list,uiRtv,bufferWidth,bufferHeight,overlayCorner);
                 uiState.transition(list,ui,D3D12_RESOURCE_STATE_COMMON);
             }
@@ -1061,6 +1088,7 @@ bool VideoPresenter::presentImpl(gfx::D3D12DeviceContext& ctx,gfx::CommandSlotRi
 
     gpuTimer_.mark(list,diagnostics::GpuStage::Blit,true);gpuTimer_.resolve(list);
     if(!ring.submitAndSignal(commandSlot))return false;gpuTimer_.submitted(ring.lastSignaledValue());
+    if(hudDrawn)hudPass_.submitted(commandSlot,std::move(hud),fence,ring.lastSignaledValue());
     reflex_.blitEnd(reflexFrame);
     const bool observePresent=captureRecorded;
     if(captureRecorded){captureRecorded=false;capture_->submitted(fence,ring.lastSignaledValue());}
@@ -1192,6 +1220,11 @@ void VideoPresenter::close(){
     xessInputId_=0;xessWork_={};xessWorkPosition_=0;
     reflex_.close();reflexFrame_=reflexInputFrame_=0;
     if(presentationRing_.initialized())presentationRing_.drainQueue();
+    if(previewHud_&&hudSurface_) {
+        previewHud_->surface.store(nullptr);
+        previewHud_->frame.store(nullptr);
+        hudSurface_.reset();
+    }
     hasPresented_=false;gpuTimer_.close();compositeTarget_.Reset();exclusionUiTarget_.Reset();exclusionHudlessTarget_.Reset();exclusionUiEnabled_=false;copyBeforePresent_=copyEligible_=false;rtvs_.Reset();
     // The expansion table is an UPLOAD heap resource with a live mapping; unmap
     // before releasing it, or the next chain leaks both.
@@ -1199,6 +1232,7 @@ void VideoPresenter::close(){
     doviTableMapped_=nullptr;doviTableSlot_=doviTableBound_=0;doviExpansionLive_=false;
     doviPlan_={};doviPreviousPlan_={};doviPlanTemporal_=false;
     probeStats_.Reset();probeReadback_.Reset();probeCpuViews_.Reset();probePass_={};probePending_=false;probeFailed_=false;probeNext_={};probeCurve_={};probeIdentity_={};liveCoverage_={};pass_={};boundComparisonRefs_={};sink_.shutdown();
+    hudPass_.close();
     adaptiveBlit_.Reset();adaptiveMotionPass_={};adaptivePassesAttempted_=false;
     presentMotionPass_={};presentMotion_={};previousXessWidth_=previousXessHeight_=0;
     amdObjectDepthPass_={};amdObjectDepth_={};amdObjectDepthEnabled_=false;amdObjectDepthView_=-1;

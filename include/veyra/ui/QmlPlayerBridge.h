@@ -140,6 +140,7 @@ class QmlPlayerBridge : public QObject {
     // list here could drift from what the package actually contains.
     Q_PROPERTY(QVariantList componentList READ componentList NOTIFY componentListChanged)
     Q_PROPERTY(QObject* updates READ updates CONSTANT)
+    Q_PROPERTY(QObject* gameSubUpdates READ gameSubUpdates CONSTANT)
     // 设置 → 关于 → 性能诊断 (PerfDiagnostics.h).
     Q_PROPERTY(QObject* perfDiagnostics READ perfDiagnostics CONSTANT)
 
@@ -232,10 +233,15 @@ class QmlPlayerBridge : public QObject {
     Q_PROPERTY(int subtitleBottomInset READ subtitleBottomInset WRITE setSubtitleBottomInset NOTIFY subtitlesChanged)
     Q_PROPERTY(bool gameSubEnabled READ gameSubEnabled WRITE setGameSubEnabled NOTIFY gameSubChanged)
     Q_PROPERTY(QString gameSubStatus READ gameSubStatus NOTIFY gameSubChanged)
-    Q_PROPERTY(QString gameSubDatabaseName READ gameSubDatabaseName NOTIFY gameSubChanged)
-    Q_PROPERTY(QString gameSubDirectory READ gameSubDirectory NOTIFY gameSubChanged)
+    Q_PROPERTY(QVariantMap gameSubCaption READ gameSubCaption NOTIFY gameSubChanged)
+    Q_PROPERTY(QVariantMap gameSubMusic READ gameSubMusic NOTIFY gameSubChanged)
+    Q_PROPERTY(QVariantMap gameSubPolice READ gameSubPolice NOTIFY gameSubChanged)
+    Q_PROPERTY(QUrl gameSubHudSource READ gameSubHudSource NOTIFY gameSubChanged)
     Q_PROPERTY(int gameSubOffsetMs READ gameSubOffsetMs WRITE setGameSubOffsetMs NOTIFY preferencesChanged)
     Q_PROPERTY(int gameSubDisplayMode READ gameSubDisplayMode WRITE setGameSubDisplayMode NOTIFY preferencesChanged)
+    Q_PROPERTY(int gameSubNpcMode READ gameSubNpcMode WRITE setGameSubNpcMode NOTIFY preferencesChanged)
+    Q_PROPERTY(QString gameSubDatabaseName READ gameSubDatabaseName NOTIFY gameSubChanged)
+    Q_PROPERTY(QString gameSubDirectory READ gameSubDirectory NOTIFY gameSubChanged)
 
     // --- ps5 dialog --------------------------------------------------------
     Q_PROPERTY(QString remotePlayHost READ remotePlayHost WRITE setRemotePlayHost NOTIFY settingsChanged)
@@ -1068,6 +1074,7 @@ public:
     // youtube, kofi) in the browser. The addresses live here; any other id does nothing.
     Q_INVOKABLE bool openSponsorLink(const QString& id);
     QObject* updates() const;
+    QObject* gameSubUpdates() const { return gameSubUpdates_; }
     QObject* perfDiagnostics() const;
     // The same object for main(): command-line automation and exit handling.
     PerfDiagnostics* diagnosticsSession() const { return perfDiagnostics_; }
@@ -1407,6 +1414,11 @@ public:
     bool gameSubEnabled() const;
     void setGameSubEnabled(bool enabled);
     QString gameSubStatus() const;
+    QVariantMap gameSubCaption() const;
+    QVariantMap gameSubMusic() const;
+    QVariantMap gameSubPolice() const;
+    QUrl gameSubHudSource() const;
+    Q_INVOKABLE QVariantMap videoOverlayLayout(double width, double height, double pixelRatio) const;
     QString gameSubDatabaseName() const;
     QString gameSubDirectory() const;
     Q_INVOKABLE bool openGameSubDirectory() const;
@@ -1414,6 +1426,9 @@ public:
     void setGameSubOffsetMs(int offsetMs);
     int gameSubDisplayMode() const;
     void setGameSubDisplayMode(int mode);
+    int gameSubNpcMode() const;
+    void setGameSubNpcMode(int mode);
+
     void setVariableRefresh(bool value);
     int vrrState() const;
     QString vrrHint() const;
@@ -1697,6 +1712,8 @@ public:
     Q_INVOKABLE void refreshMicrophones();
     bool recording() const;
     QVariantMap recordingState() const;
+    Q_INVOKABLE void updateRecordingHud(const QVariantMap& state);
+    Q_INVOKABLE void updatePreviewHud(const QVariantMap& state);
     QString recordingDirectory() const;
     int recordingBitrateMbps() const;
     int recordingFpsLimit() const;
@@ -1873,6 +1890,7 @@ private:
     bool dlaaAllowed();
     // 抖音直播伴侣 running (gfx/PresentationHooks.h): Realtime GPU priority is capped at
     // High while it runs and restored when it exits; 监控软件兼容 "off" leaves it alone.
+    void updateGameSubGpuPriorityCap();
     void updateLiveCompanionCompat();
     // O1: applies the GPU priority cap for Douyin live companion and OBS together.
     void applyCoRunningCap();
@@ -1957,6 +1975,7 @@ private:
     LiveTranslation* liveTranslation_ = nullptr;
     GameSubController* gameSub_ = nullptr;
     QObject* updates_ = nullptr;
+    QObject* gameSubUpdates_ = nullptr;
     PerfDiagnostics* perfDiagnostics_ = nullptr;
     void createPerfDiagnostics();
 };

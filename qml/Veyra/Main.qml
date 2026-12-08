@@ -255,6 +255,61 @@ Window {
         }
     }
 
+    readonly property var gameSubHudState: ({
+        active: veyra.gameSubEnabled,
+        caption: veyra.gameSubCaption,
+        music: veyra.gameSubMusic,
+        policeStatus: veyra.gameSubPolice.status || null,
+        policeEnabled: Number(veyra.preferences.gameSubPoliceEnabled ?? 1) !== 0,
+        policeDisplayMode: Number(veyra.preferences.gameSubPoliceDisplayMode ?? 1),
+        policePosition: Number(veyra.preferences.gameSubPolicePosition ?? 0) === 1 ? "bottomRight" : "topLeft",
+        timeSeconds: veyra.gameSubPolice.timeSeconds || 0,
+        radioEnabled: Number(veyra.preferences.gameSubRadioEnabled ?? 1) !== 0,
+        npcEnabled: Number(veyra.preferences.gameSubNpcEnabled ?? 1) !== 0,
+        musicSize: Number(veyra.preferences.gameSubLyricsSize ?? 1),
+        musicEnabled: Number(veyra.preferences.gameSubLyricsEnabled ?? 1) !== 0,
+        musicPosition: ["right","left","top","bottom"][Number(veyra.preferences.gameSubLyricsPosition ?? 0)] || "right",
+        displayMode: veyra.gameSubDisplayMode,
+        size: Number(veyra.preferences.gameSubSize ?? 1),
+        position: ["belowOfficial","top","aboveOfficial"][Number(veyra.preferences.gameSubPosition ?? 0)],
+        reducedMotion: veyra.reducedMotion
+    })
+    readonly property var gameSubRecordingState: veyra.recordingState?.includeGameSubHud === true ? gameSubHudState : null
+    onGameSubRecordingStateChanged: if (gameSubRecordingState) veyra.updateRecordingHud(gameSubRecordingState)
+
+    readonly property real gameSubDpr: Screen.devicePixelRatio
+    property var gameSubLayout: ({videoRect:Qt.rect(0,0,0,0),captionRect:Qt.rect(0,0,0,0),fontPx:0})
+    function updateGameSubLayout() {
+        gameSubLayout=veyra.videoOverlayLayout(videoHost.width,videoHost.height,gameSubDpr)
+    }
+    readonly property bool gameSubPreviewVisible: root.visible && root.visibility !== Window.Minimized
+        && root.shownPage === root.page && veyra.hasSource
+        && ["min","pro","node"].indexOf(root.page) >= 0 && !root.onboardingActive
+        && videoHost.width>0 && videoHost.height>0
+    readonly property var gameSubPreviewState: root.gameSubPreviewVisible && veyra.gameSubEnabled
+        ? Object.assign({},root.gameSubHudState,{
+            layout: root.gameSubLayout,
+            viewportWidth: videoHost.width,
+            viewportHeight: videoHost.height,
+            pixelRatio: root.gameSubDpr,
+            bottomInset: veyra.subtitleBottomInset
+        }) : ({active:false})
+    onGameSubPreviewStateChanged: veyra.updatePreviewHud(gameSubPreviewState)
+    onGameSubPreviewVisibleChanged: if (gameSubPreviewVisible) Qt.callLater(updateGameSubLayout)
+    onGameSubDprChanged: Qt.callLater(updateGameSubLayout)
+    Connections {
+        target: videoHost
+        function onWidthChanged() { Qt.callLater(root.updateGameSubLayout) }
+        function onHeightChanged() { Qt.callLater(root.updateGameSubLayout) }
+    }
+    Connections {
+        target: veyra
+        function onSnapshotChanged() { if (root.gameSubPreviewVisible) root.updateGameSubLayout() }
+        function onPreferencesChanged() { if (root.gameSubPreviewVisible) root.updateGameSubLayout() }
+        function onSubtitlesChanged() { if (root.gameSubPreviewVisible) root.updateGameSubLayout() }
+        function onCompareChanged() { if (root.gameSubPreviewVisible) root.updateGameSubLayout() }
+    }
+
     // Where the picture sits, per page, computed from the design's own layout
     // numbers rather than read from a laid-out child. A child reports 0x0 on the
     // frame the user opens a file, and that once produced a 1x1 swapchain.
@@ -1010,6 +1065,8 @@ Window {
             if (chord === veyra.shortcuts.replay) veyra.saveReplay("shortcut")
             if (root.ps5InputLocked && root.playbackShortcutInputAllowed && chord === veyra.shortcuts.toggleGameSub)
                 root.toggleGameSub()
+            if (root.ps5InputLocked && root.playbackShortcutInputAllowed && chord === veyra.shortcuts.toggleNpcMode)
+                root.toggleNpcMode()
             if (chord === veyra.shortcuts.fullscreenStats && root.fullscreen && dialogs.dialog === "" && !screenCrop.editing)
                 veyra.setPreference("fullscreenFrameStats", !veyra.preferences.fullscreenFrameStats)
         }
@@ -1161,9 +1218,13 @@ Window {
         && !root.capturingShortcut
     readonly property bool playlistActionEnabled: root.playbackShortcutInputAllowed
         && !root.fullLocked && !root.ps5InputLocked && !veyra.moonlightCaptured
+    function toggleNpcMode() {
+        veyra.gameSubNpcMode = veyra.gameSubNpcMode === 1 ? 0 : 1
+        toast.show(qsTr("路人字幕匹配") + " · " + (veyra.gameSubNpcMode === 1 ? qsTr("标准") : qsTr("低误报")), false)
+    }
     function toggleGameSub() {
         veyra.gameSubEnabled = !veyra.gameSubEnabled
-        toast.show(qsTr("电台/播客字幕") + " · " + (veyra.gameSubEnabled ? qsTr("已开启") : qsTr("已关闭")), false)
+        toast.show(qsTr("游戏字幕增强") + " · " + (veyra.gameSubEnabled ? qsTr("已开启") : qsTr("已关闭")), false)
     }
     // Rebindable (设置 → 快捷键); the hold-to-compare key is handled by the bridge's
     // application event filter because it needs the key release too.
@@ -1189,6 +1250,13 @@ Window {
         autoRepeat: false
         enabled: root.playbackShortcutInputAllowed && !root.ps5InputLocked && !veyra.moonlightCaptured
         onActivated: root.toggleGameSub()
+    }
+    Shortcut {
+        sequence: veyra.shortcuts.toggleNpcMode
+        context: Qt.WindowShortcut
+        autoRepeat: false
+        enabled: root.playbackShortcutInputAllowed && !root.ps5InputLocked && !veyra.moonlightCaptured
+        onActivated: root.toggleNpcMode()
     }
     Shortcut {
         sequence: veyra.shortcuts.toggleMode
@@ -1686,6 +1754,7 @@ Window {
     }
     Component.onCompleted: {
         veyra.updates.startAutomaticCheck()
+        veyra.gameSubUpdates.automaticCheck()
         applyStartupSize()
         // Open on the configured page: the user's saved preference, or the
         // override a test passes on the command line.

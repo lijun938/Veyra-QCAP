@@ -17,3 +17,9 @@ QCAP 测试目标生成模拟 QCAP DLL。在 x64 开发环境中，从 tests/fix
     cl /nologo /DNOMINMAX /LD /EHsc /MD /std:c++20 fake.cpp /link /def:fake.def /out:AMESDK.X64.DLL
 
 AMESDK 界面单测可用 Qt 的 qmltestrunner -import qml -input tests/qml/quick/tst_capture_ame.qml 运行。2026-12-07 本地构建通过 99 项采集检查、9 项界面检查和 GameSub 合成音频识别测试。模拟 59.94 Hz 输入时 RTX 4070 SUPER 运行了 FGX_Medium，识别出 29.97 fps 内容。60 Hz 送显验证使用虚拟刷新时钟。PS5 和 710N1 的物理端到端延迟未测。
+
+## GTA VI 电台口播与歌词
+
+本适配集成 [LocalizationPlus v2](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/v2.2.x-LocalizationPlus-v2) 的播放器识别和 HUD。构建本仓库的播放器后，使用该版本 2.2.4 NVIDIA 包配套的 QML、着色器和 GameSub 运行组件，并用本仓库的 CaptureSourceDialog.qml 提供 710N1 设置。在平铺的运行目录中，GameSub、qml 与播放器同级。710N1 运行库仍放在 runtime/qcap。
+
+[2026-12-07 字幕数据库与校验值](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/localizationplus-db-2026.12.7) 单独提供。按发行说明在退出播放器后备份旧资源和 resources.json，将四个数据包解压到同一目录，保留 .distribution 和 prepare-needed.txt，用 GameSub 自带的 Python 执行 `-m gamesub.prepare_resources <GameSub目录>` 完成校验和还原。播放器需能收到游戏音频。进入「设置 → 游戏字幕增强」，启用总开关、电台播客和音乐歌词。按 Shift+F7 可切换总开关。

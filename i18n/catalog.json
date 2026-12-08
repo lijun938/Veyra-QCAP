@@ -14870,6 +14870,7 @@
     },
     {
       "zh": "关闭",
+      "ctx": "off",
       "src": "qml/AntiAliasEditor.qml",
       "zh-TW": "關閉",
       "en": "Close",
@@ -14880,21 +14881,6 @@
       "de": "Schließen",
       "pt-BR": "Fechar",
       "ru": "Закрыть",
-      "tr": "Kapalı"
-    },
-    {
-      "zh": "关闭",
-      "ctx": "off",
-      "src": "qml/AudioSettingsDialog.qml",
-      "zh-TW": "關閉",
-      "en": "Off",
-      "ja": "オフ",
-      "ko": "끔",
-      "es": "Desactivado",
-      "fr": "Désactivé",
-      "de": "Aus",
-      "pt-BR": "Desativado",
-      "ru": "Выкл.",
       "tr": "Kapalı"
     },
     {
@@ -25455,7 +25441,7 @@
     },
     {
       "zh": "已关闭当前硬件或包不支持的效果，参数仍保留：",
-      "src": "src/ui/bridge/Preferences.cpp",
+      "src": "src/ui/QmlPlayerBridge.cpp",
       "zh-TW": "已關閉目前硬體或套件不支援的效果，參數仍保留：",
       "en": "Unavailable effects have been disabled; their parameters are preserved: ",
       "ja": "非対応の効果を無効にしました。設定値は保持されています：",
@@ -36025,7 +36011,7 @@
     },
     {
       "zh": "无法启动 Windows 解压工具",
-      "src": "src/ui/bridge/VirtualCaptureAudioSetup.cpp",
+      "src": "src/ui/TranslationAssets.cpp",
       "zh-TW": "無法啟動 Windows 解壓工具",
       "en": "Could not start the Windows archive tool",
       "ja": "Windows の展開ツールを起動できません",
@@ -45699,7 +45685,7 @@
     },
     {
       "zh": "电台/播客字幕",
-      "src": "qml/CineBar.qml",
+      "src": "qml/Main.qml",
       "zh-TW": "電台/Podcast 字幕",
       "en": "Radio/podcast subtitles",
       "ja": "ラジオ・ポッドキャスト字幕",

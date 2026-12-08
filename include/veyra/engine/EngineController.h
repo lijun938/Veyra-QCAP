@@ -33,6 +33,7 @@
 #include "veyra/sink/ImageExportSink.h"
 #include "veyra/engine/ExportOptions.h"
 #include "veyra/engine/LiveRecorder.h"
+#include "veyra/engine/PreviewHud.h"
 #include "veyra/engine/VirtualCamera.h"
 #include "veyra/engine/ScreenTextCapture.h"
 #include "veyra/engine/ConsoleAimReadback.h"
@@ -370,6 +371,7 @@ public:
     void setFullscreenMemoryProtection(bool enabled);
     // G2b (deep-perf 2026-11-30): 处理尺寸跟随显示器. Read when a graph is described.
     void setDisplayProcessing(bool enabled){displayProcessing_=enabled;}
+    PreviewHud& previewHud(){return previewHud_;}
     void setFullscreenFrameStats(int corner){fullscreenFrameStatsCorner_=corner;}
     void observeHdrCoverage(bool on){hdrCoverageObserved_=on;}
     void previewView(PreviewView view){if(!std::isfinite(view.zoom)||!std::isfinite(view.centerX)||!std::isfinite(view.centerY)||!std::isfinite(view.displayAspect)||view.displayAspect<0||view.mode<0||view.mode>PreviewView::kAdaptiveWideMode)return;std::lock_guard lock(mutex_);view.zoom=std::clamp(view.zoom,.05f,64.0f);view.adaptivePreservation=std::clamp(view.adaptivePreservation,0,100);view.adaptiveZoom=std::clamp(view.adaptiveZoom,0,15);if(view.displayAspect==0)view.displayAspect=previewView_.displayAspect;view.rotationDegrees=previewView_.rotationDegrees;view.userQuarterTurns=previewView_.userQuarterTurns;previewView_=view;}
@@ -500,6 +502,7 @@ private:
     std::atomic<double> gpuUtilization_{-1.0};
     std::atomic<bool> fullscreenMemoryProtection_{false};
     std::atomic<bool> displayProcessing_{false};
+    PreviewHud previewHud_;
     std::atomic<int> fullscreenFrameStatsCorner_{-1};
 #ifdef VEYRA_ENABLE_REMOTEPLAY
     std::atomic<bool> remotePlayTouchpadPressOnly_{false};

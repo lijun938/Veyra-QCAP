@@ -15,6 +15,7 @@
 #include "veyra/engine/PresentCapture.h"
 #include "veyra/engine/DisplayStateService.h"
 #include "veyra/engine/FullscreenFrameStats.h"
+#include "veyra/engine/PreviewHudPass.h"
 #include <chrono>
 #include <array>
 #include <optional>
@@ -83,6 +84,7 @@ public:
     void setFrameDovi(const pipeline::DoviFrameInfo& d){latestDovi_=d;}
     const pipeline::DoviFrameInfo& frameDovi() const {return latestDovi_;}
     PresentationSettings configurePresentation(gfx::D3D12DeviceContext&,PresentationSettings,bool fg,std::wstring& status);
+    void setPreviewHud(PreviewHud* hud){previewHud_=hud;}
     bool presentationReady(){return sink_.presentationReady();}
     void markPresentationReady(){sink_.markPresentationReady();}
     HANDLE latencyHandle()const{return sink_.latencyHandle();}
@@ -295,6 +297,7 @@ private:
         HMONITOR monitor=nullptr;
         HdrCurveSettings displayCurve{};
         int frameStatsCorner=-1;
+        uint64_t hudRevision=0;
         bool operator==(const RetainedFrame&)const=default;
     };
     std::optional<RetainedFrame> retainedFrame_;
@@ -360,6 +363,12 @@ private:
     bool refresh(ID3D12Device*);
     bool ensureXessUiSurfaces(ID3D12Device*,D3D12_RESOURCE_DESC);
     FullscreenFrameStats frameStats_;
+    PreviewHud* previewHud_=nullptr;
+    std::shared_ptr<const PreviewHud::Surface> hudSurface_;
+    PreviewHudPass hudPass_;
+    void updateHudSurface(ID3D12Device*);
+    std::shared_ptr<const PreviewHud::Frame> currentHudFrame()const;
+    uint64_t hudRevision()const {const auto frame=currentHudFrame();return frame?frame->revision:0;}
     int frameStatsCorner_=-1;
     bool xessFrameStatsFailed_=false;
     bool highQualityScaling_=true;

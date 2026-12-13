@@ -1,6 +1,6 @@
-# Multiple subtitle resources
+# Veyra-LocalizationPlus subtitle resource architecture
 
-The sidecar accepts `--resources GameSub/resources.json --language zh-Hans veyra-worker`. GameSubController selects this manifest when present and retains legacy single-library selection otherwise. See resources.example.json for the combined player manifest with one police_unified entry.
+The sidecar accepts `--resources GameSub/resources.json --language zh-Hans veyra-worker`. `GameSubController` selects this manifest when present and retains legacy single-library selection otherwise. See resources.example.json for the combined player manifest with one police_unified entry.
 
 Each resource owns its library connection, tracker, presentation state and one pending window. Compatible PCM/landmarks share a window cache; specialized target enhancement remains local. Same-source duplicates are suppressed without comparing scores across algorithms. The event includes channels[] plus newline-composed legacy source/translation fields; the existing single subtitle region remains in use.
 
@@ -30,7 +30,7 @@ VASR Config accepts npc_mode (precision or completion) and npc_mode_revision (no
 
 ## Native audio and per-channel enhancement (2026-12-04)
 
-The worker keeps `ready.protocol=1` for shipped hosts and advertises `audio_protocols:[1,2]`. A new host selects PCM protocol 2 in Config with `sample_rate`, `channels`, `channel_mask` (WAVE speaker mask) and `sample_format:"f32le"`. The current Veyra tap supplies 48 kHz interleaved float PCM before output gain/mute. GameSubController sends these samples without its ASR downmix when protocol 2 is advertised. Older workers retain the existing 16 kHz mono transfer; ordinary ASR continues to use that original path.
+The worker keeps `ready.protocol=1` for shipped hosts and advertises `audio_protocols:[1,2]`. A new host selects PCM protocol 2 in Config with `sample_rate`, `channels`, `channel_mask` (WAVE speaker mask) and `sample_format:"f32le"`. The current Veyra tap supplies 48 kHz interleaved float PCM before output gain/mute. `GameSubController` sends these samples without its ASR downmix when protocol 2 is advertised. Older workers retain the existing 16 kHz mono transfer; ordinary ASR continues to use that original path.
 
 Protocol 2 supports 1–8 channels, up to 16,384 payload bytes per frame. Frame counts, scheduling, warmup and retained history use PCM frames at the declared sample rate, not the number of interleaved floats. Credits still refund consumed bytes independently of matching, with the host retaining 128 ms of format-dependent credit. RESET, gaps and format changes invalidate in-flight recognition. Speaker masks and original timestamps travel with the capture window; legacy resources derive the previous front/center-weighted mono mix. Protocol-2 query endpoints stay on the sample-count interval grid after slow queries: skipped windows do not move the grid of later STFT windows.
 
@@ -52,9 +52,9 @@ Confirmed police captions have a reading deadline independent of acoustic tracki
 
 The r4 police backend now includes short-source overlap confirmation, bounded pending candidates (750 ms), stronger verification of newly arrived PCM, and resource-revision-bound compact indexes. Police configuration comes from each resource's engine.json: 2.35 s window, 250 ms cadence, two timestamp confirmations. Original and enhanced views remain independent per channel. MusicTracker, song transition queries and lyric presentation retain r4 behavior.
 
-The three resource IDs are police_dispatch (1,066,525 tracks), police_officers (44,215), and police_radio_supplement (1,453). All 1,453 supplementary English/Simplified Chinese cues are now supplied, with 14 review flags retained. The private data source is the updated NAS folder `警情音频-统一匹配库-2026-12-04`; local r4's `../police-resources.json` outside the source root resolves these actual files. Source resources.example.json describes the eventual GameSub/police/ relative layout. Merge those police entries into the existing runtime manifest while retaining radio, NPC and music entries.
+The three resource IDs are police_dispatch (1,066,525 tracks), police_officers (44,215), and police_radio_supplement (1,453). All 1,453 supplementary English/Simplified Chinese cues are now supplied, with 14 review flags retained. The private data source is the updated NAS folder `警情音频-统一匹配库-2026-12-04`; local r4's `../police-resources.json` outside the source root resolves these actual files. Source resources.example.json describes the eventual `GameSub/police/` relative layout. Merge those police entries into the existing runtime manifest while retaining radio, NPC and music entries.
 
-The private data deployment consists of dispatch/, officers/, supplement/, reference-assets/ and police-metadata.sqlite under GameSub/police/. Keep the Python backend from this r4 source: the unified data package's generic Python snapshot does not contain r4's MusicTracker/lyric behavior. Audio and subtitle databases stay outside source control. This source merge does not compile, stage, install or publish a Windows package; source.zip remains the earlier upload, and the current source directory plus source-snapshot.json are authoritative.
+The private data deployment consists of dispatch/, officers/, supplement/, reference-assets/ and police-metadata.sqlite under `GameSub/police/`. Keep the Python backend from this r4 source: the unified data package's generic Python snapshot does not contain r4's MusicTracker/lyric behavior. Audio and subtitle databases stay outside source control. This source merge does not compile, stage, install or publish a Windows package; source.zip remains the earlier upload, and the current source directory plus source-snapshot.json are authoritative.
 
 
 ## Lyrics and NPC subtitle inputs updated (2026-12-05)
@@ -71,7 +71,7 @@ The private r4 build includes Numba0.68.1 and llvmlite0.50.0 for the police back
 
 ## Shared 2.2.2 and 2.2.3 source features (2026-12-05)
 
-Both maintained branches now use the same GameSub Python matcher/presentation modules, the same HUD sources, and the six-resource example (radio, NPC, music, dispatch, officers, supplementary police radio). The 2.2.2 player and its NVIDIA packaging helpers remain 2.2.2; the 2.2.3 player and its separated AMD/NVIDIA VFG paths remain 2.2.3. Settings groups follow each host version. See docs/GAMESUB_FEATURE_PARITY.md.
+Both maintained branches now use the same Python modules for audio matching and subtitle presentation, the same HUD sources, and the six-resource example (radio, NPC, music, dispatch, officers, supplementary police radio). The 2.2.2 player and its NVIDIA packaging helpers remain 2.2.2; the 2.2.3 player and its separated AMD/NVIDIA VFG paths remain 2.2.3. Settings groups follow each host version. See docs/GAMESUB_FEATURE_PARITY.md.
 
 The r4 deployment and Windows-runtime paragraphs above are dated records of that private r4 assembly, not evidence that a 2.2.2 binary, data install or Windows runtime has been rebuilt by this source synchronization. Existing user resources.json and databases are not replaced. Deploy the matching code/UI/runtime with each future host build, retaining the installed resource paths and data revisions.
 

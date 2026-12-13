@@ -45,30 +45,51 @@ class Bridge(QObject):
     compareChanged = Signal()
     captionChanged = Signal()
     recordingChanged = Signal()
+    virtualCameraChanged = Signal()
+    gameSubHudLoadFailed = Signal(str)
     def __init__(self):
         super().__init__()
         self.caption = dict(visible=True, source='radio', original='Hello, Vice City.', translation='你好，罪恶都市。')
         self.enabled = True
+        self.has_source = True
         self.hud_source = QUrl.fromLocalFile(str(ROOT/'qml/Veyra/overlay/Hud.qml'))
+        self.hud_config = {}
         self.calls = 0
         self.include_hud = False
-        self.recorded_states = []
-        self.preview_states = []
-        self.source_present = True
+        self.vcam_enabled = False
+        self.prefs = dict(gameSubSize=1, gameSubPosition=0, virtualCameraSubtitles=False)
+        self.bottom_inset = 0
+        self.output_summary = '1920x1080'
+        self.source_width = 1920
+        self.source_height = 1080
+        self.display_states = []
+        self.capture_states = []
+        self.recorded_states = self.capture_states
+        self.ui_logs = []
     @Property('QVariantMap', notify=captionChanged)
     def gameSubCaption(self): return self.caption
     @Property('QVariantMap', notify=recordingChanged)
     def recordingState(self): return dict(includeGameSubHud=self.include_hud)
+    @Property(bool, notify=virtualCameraChanged)
+    def virtualCameraEnabled(self): return self.vcam_enabled
     @Slot('QVariantMap')
-    def updateRecordingHud(self, state): self.recorded_states.append(state)
+    def updateDisplayHud(self, state): self.display_states.append(dict(state))
     @Slot('QVariantMap')
-    def updatePreviewHud(self, state): self.preview_states.append(state)
+    def updateCaptureHud(self, state): self.capture_states.append(dict(state))
+    @Slot('QVariantMap')
+    def updateRecordingHud(self, state): self.updateCaptureHud(state)
     @Property('QVariantMap', notify=captionChanged)
     def gameSubMusic(self): return {}
     @Property('QVariantMap', notify=captionChanged)
     def gameSubPolice(self): return dict(status={}, timeSeconds=0.)
     @Property(bool, notify=snapshotChanged)
-    def hasSource(self): return self.source_present
+    def hasSource(self): return self.has_source
+    @Property(str, notify=snapshotChanged)
+    def outputSummary(self): return self.output_summary
+    @Property(int, notify=snapshotChanged)
+    def sourceWidth(self): return self.source_width
+    @Property(int, notify=snapshotChanged)
+    def sourceHeight(self): return self.source_height
     @Property(bool, notify=captionChanged)
     def gameSubEnabled(self): return self.enabled
     @gameSubEnabled.setter
@@ -77,16 +98,18 @@ class Bridge(QObject):
         self.captionChanged.emit()
     @Property(QUrl, notify=captionChanged)
     def gameSubHudSource(self): return self.hud_source
+    @Property('QVariantMap', constant=True)
+    def gameSubHudConfig(self): return dict(self.hud_config)
     @Property(int, constant=True)
     def gameSubDisplayMode(self): return 0
-    @Property('QVariantMap', constant=True)
-    def preferences(self): return dict(gameSubSize=1, gameSubPosition=0)
-    @Property(int, constant=True)
-    def subtitleBottomInset(self): return 0
+    @Property('QVariantMap', notify=preferencesChanged)
+    def preferences(self): return dict(self.prefs)
+    @Property(int, notify=subtitlesChanged)
+    def subtitleBottomInset(self): return self.bottom_inset
     @Property(bool, constant=True)
     def reducedMotion(self): return True
     @Slot(str, str)
-    def logUi(self, category, text): pass
+    def logUi(self, category, text): self.ui_logs.append((category, text))
     @Slot(float, float, float, result='QVariantMap')
     def videoOverlayLayout(self, w, h, ratio):
         self.calls += 1
@@ -405,9 +428,9 @@ Window { width:960; height:640; visible:true
     hudWin=engine.rootObjects()[-1];wait()
     hud=hudWin.findChild(QQuickItem,'extraHud')
     check('future HUD slot maps to video origin',hud.parentItem().y()==50 and hud.parentItem().height()==540)
-    # Load the production preview state binding with a minimal bridge.
-    source=(ROOT/'qml/Veyra/Main.qml').read_text()
-    start=source.index('    readonly property var gameSubHudState:')
+    # Load the exact production Main.qml HUD controller block with a minimal bridge, not a copy.
+    source=(ROOT/'qml/Veyra/Main.qml').read_text(encoding='utf-8')
+    start=source.index('    readonly property var gameSubHudConfig:')
     end=source.index('    // Where the picture sits',start)
     bridge=Bridge();engine.rootContext().setContextProperty('veyra',bridge)
     harness='''import QtQuick
@@ -419,42 +442,117 @@ Window {
     property bool onboardingActive:false
     property string loadNotice:""
     QtObject { id:toast; function show(message, persistent) { root.loadNotice=message } }
-    Item { id:videoHost; x:20; y:30; width:920; height:540 }
+    Item { id:videoHost; objectName:"videoHost"; x:20; y:30; width:920; height:540 }
 '''+source[start:end]+'\n}'
     engine.loadData(harness.encode(),QUrl.fromLocalFile(str(ROOT/'qml/Veyra/NativeSurfaceTest.qml')))
-    check('production window QML loads',len(engine.rootObjects())==3)
-    owner=engine.rootObjects()[-1]
+    check('production HUD controller QML loads',len(engine.rootObjects())==3)
+    owner=engine.rootObjects()[-1];wait()
+    video_host=owner.findChild(QQuickItem,'videoHost')
+    controller=owner.findChild(QObject,'videoOverlayController')
+    check('zero external videoOverlayWindow QQuickWindow created',
+          owner.findChild(QQuickWindow,'videoOverlayWindow') is None
+          and not any(w.objectName()=='videoOverlayWindow' for w in QGuiApplication.allWindows()))
+    check('in-swapchain videoOverlayController exists',controller is not None)
+    check('display HUD pushed active state with layout and viewport geometry',
+          bool(bridge.display_states)
+          and bridge.display_states[-1].get('active') is True
+          and bridge.display_states[-1].get('viewportWidth')==920
+          and bridge.display_states[-1].get('viewportHeight')==540
+          and bridge.display_states[-1].get('bottomInset')==0
+          and bridge.display_states[-1].get('pixelRatio',0)>0
+          and bridge.display_states[-1].get('layout',{}).get('videoRect')==QRectF(0,0,920,540))
+    check('preview does not send HUD pixels to an ordinary recording or idle virtual camera',not bridge.capture_states)
+
+    # Verify 60 Hz snapshotChanged without output resolution change does NOT churn videoOverlayLayout.
+    stable_calls=bridge.calls
+    for _ in range(10):
+        bridge.snapshotChanged.emit()
     wait()
-    check('preview creates no overlay window',not owner.findChildren(QQuickWindow))
-    check('preview does not send HUD pixels to an ordinary recording',not bridge.recorded_states)
+    check('unchanged snapshotChanged does not re-query videoOverlayLayout',bridge.calls==stable_calls)
+    bridge.output_summary='3840x2160';bridge.snapshotChanged.emit();wait()
+    check('output resolution change updates videoOverlayLayout',bridge.calls==stable_calls+1)
+
+    previous=bridge.calls;bridge.compareChanged.emit();wait()
+    check('view change updates layout',bridge.calls>previous)
+
+    previous=bridge.calls;bridge.bottom_inset=48;bridge.subtitlesChanged.emit();wait()
+    check('bottomInset change updates display HUD and layout',
+          bridge.calls>previous and bridge.display_states[-1].get('bottomInset')==48)
+
+    video_host.setProperty('width',1280);video_host.setProperty('height',720);wait()
+    check('viewport resize pushes updated viewport dimensions and layout',
+          bridge.display_states[-1].get('viewportWidth')==1280
+          and bridge.display_states[-1].get('viewportHeight')==720
+          and bridge.display_states[-1].get('layout',{}).get('videoRect')==QRectF(0,0,1280,720))
+
+    # Active pages vs inactive states (settings, minimized, onboarding, gameSub disabled).
+    for active_page in ('pro','node','min'):
+        owner.setProperty('page',active_page);owner.setProperty('shownPage',active_page);wait()
+        check(f'{active_page} page keeps display HUD active',bridge.display_states[-1].get('active') is True)
+    owner.setProperty('page','set');owner.setProperty('shownPage','set');wait()
+    check('switching to settings deactivates display HUD',bridge.display_states[-1].get('active') is False)
+    owner.setProperty('page','min');owner.setProperty('shownPage','min');wait()
+    check('returning to min reactivates display HUD',bridge.display_states[-1].get('active') is True)
+    owner.setProperty('shownPage','set');wait()
+    check('page transition deactivates display HUD',bridge.display_states[-1].get('active') is False)
+    owner.setProperty('shownPage','min');wait()
+    owner.setProperty('onboardingActive',True);wait()
+    check('onboarding deactivates display HUD',bridge.display_states[-1].get('active') is False)
+    owner.setProperty('onboardingActive',False);wait()
+    check('finishing onboarding reactivates display HUD',bridge.display_states[-1].get('active') is True)
+    owner.setVisibility(QQuickWindow.Minimized);wait()
+    check('minimized window deactivates display HUD',bridge.display_states[-1].get('active') is False)
+    owner.setVisibility(QQuickWindow.Windowed);wait()
+    check('restoring window reactivates display HUD',bridge.display_states[-1].get('active') is True)
+
+    # Capture HUD: recording path.
     bridge.include_hud=True;bridge.recordingChanged.emit();wait()
-    captured=bridge.recorded_states[-1] if bridge.recorded_states else {}
-    check('HUD recording receives the displayed caption without preview geometry',
-          captured.get('caption',{}).get('original')==bridge.caption['original']
+    captured=bridge.capture_states[-1] if bridge.capture_states else {}
+    check('HUD recording receives clean gameSubHudState without preview geometry',
+          captured.get('active') is True
+          and captured.get('caption',{}).get('original')==bridge.caption['original']
           and 'layout' not in captured and 'bottomInset' not in captured)
     bridge.gameSubEnabled=False;wait()
-    check('turning off GameSub clears the recording HUD state',bridge.recorded_states[-1]['active'] is False)
+    check('turning off GameSub deactivates both display and recording HUD states',
+          bridge.display_states[-1].get('active') is False
+          and bridge.capture_states[-1].get('active') is False)
     bridge.gameSubEnabled=True;wait()
+    check('re-enabling GameSub reactivates both display and recording HUD states',
+          bridge.display_states[-1].get('active') is True
+          and bridge.capture_states[-1].get('active') is True)
     bridge.include_hud=False;bridge.recordingChanged.emit();wait()
-    sent=len(bridge.recorded_states)
+    check('stopping HUD recording pushes inactive capture state',bridge.capture_states[-1]==dict(active=False))
+    sent=len(bridge.capture_states)
     bridge.captionChanged.emit();wait()
-    check('stopping the recording disconnects HUD updates',len(bridge.recorded_states)==sent)
+    check('stopping the recording disconnects capture HUD updates',len(bridge.capture_states)==sent)
 
-    check('preview includes video geometry',bool(bridge.preview_states[-1].get('layout')))
-    check('preview carries the current caption',bridge.preview_states[-1]['caption']==bridge.caption)
-    owner.setProperty('shownPage','set');wait()
-    check('page switch clears preview',bridge.preview_states[-1]=={'active':False})
-    owner.setProperty('shownPage','min');wait()
-    check('return to video restores preview',bridge.preview_states[-1]['active'])
-    owner.setProperty('onboardingActive',True);wait()
-    check('onboarding clears preview',bridge.preview_states[-1]=={'active':False})
-    owner.setProperty('onboardingActive',False);wait()
-    bridge.caption={};bridge.captionChanged.emit();wait()
-    check('empty caption clears preview payload',not bridge.preview_states[-1]['caption'])
-    before=bridge.calls;bridge.compareChanged.emit();wait()
-    check('view change updates layout',bridge.calls>before)
-    bridge.source_present=False;bridge.snapshotChanged.emit();wait()
-    check('closed source clears preview',bridge.preview_states[-1]=={'active':False})
+    # Capture HUD: virtual camera path.
+    bridge.vcam_enabled=True;bridge.virtualCameraChanged.emit();wait()
+    check('virtual camera without subtitles preference sends no capture HUD',len(bridge.capture_states)==sent)
+    bridge.prefs['virtualCameraSubtitles']=True;bridge.preferencesChanged.emit();wait()
+    vcam_captured=bridge.capture_states[-1] if len(bridge.capture_states)>sent else {}
+    check('virtual camera with subtitles enabled receives clean gameSubHudState',
+          vcam_captured.get('active') is True
+          and vcam_captured.get('caption',{}).get('original')==bridge.caption['original']
+          and 'layout' not in vcam_captured and 'bottomInset' not in vcam_captured)
+    bridge.prefs['virtualCameraSubtitles']=False;bridge.preferencesChanged.emit();wait()
+    check('disabling virtual camera subtitles pushes inactive capture state',bridge.capture_states[-1]==dict(active=False))
+    sent=len(bridge.capture_states)
+    bridge.captionChanged.emit();wait()
+    check('inactive virtual camera does not receive caption updates',len(bridge.capture_states)==sent)
+    bridge.prefs['virtualCameraSubtitles']=True;bridge.preferencesChanged.emit();wait()
+    check('re-enabling virtual camera subtitles resumes capture HUD',bridge.capture_states[-1].get('active') is True)
+    bridge.vcam_enabled=False;bridge.virtualCameraChanged.emit();wait()
+    check('stopping virtual camera pushes inactive capture state',bridge.capture_states[-1]==dict(active=False))
+
+    # Load failure signal from C++ in-swapchain renderer.
+    err_msg='未安装增强显示包，请检查 GameSub/ui/Hud.qml'
+    bridge.gameSubHudLoadFailed.emit(err_msg);wait()
+    check('gameSubHudLoadFailed turns enhancement off through production handler',not bridge.enabled)
+    check('gameSubHudLoadFailed logs reason and shows toast while player stays open',
+          owner.isVisible() and value(owner,'loadNotice')==err_msg
+          and ('gamesub-hud',err_msg) in bridge.ui_logs
+          and bridge.display_states[-1].get('active') is False)
     check('no QML warnings',not warnings)
     result=dict(qt=qVersion(),checks=checks,passed=len(checks),frames=frames,qmlWarnings=warnings,
                 nativeWindowsD3DTested=False)

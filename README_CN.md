@@ -1,6 +1,8 @@
 # Veyra-QCAP · 天创 710N1 采集卡适配版
 
-用天创 710N1 把 PS5 Pro 的 HDMI 画面送入 Veyra，在 PC 上进行采集和补帧。本仓库基于 [Veyra 2.2.4](https://github.com/Likely7/Veyra-NRVideo)，由社区针对 710N1 的 QCAP 与 AMESDK 接口独立适配。
+用天创 710N1 把 PS5 Pro 的 HDMI 画面送入 Veyra，在 PC 上进行采集和补帧。本仓库基于 [Veyra 2.2.5](https://github.com/Likely7/Veyra-NRVideo)，由社区针对 710N1 的 QCAP 与 AMESDK 接口独立适配。
+
+已集成 [LocalizationPlus 2.2.5.2](https://github.com/liusihang/Veyra-LocalizationPlus/releases/tag/v2.2.5.2)，支持电台、歌词、NPC 和警频。AMESDK 在保留未读首帧时跳过重复画面的上传拷贝。追求低延迟时可先关闭「补帧丝滑」。
 
 ## 开始使用
 

@@ -280,7 +280,7 @@ SharedDmlRuntime acquireSharedRuntime() {
         return rt;
     }
 
-    constexpr DWORD kFlags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
+    constexpr DWORD kFlags = LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_APPLICATION_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32;
     HMODULE hDml = LoadLibraryExW(dmlPath.c_str(), nullptr, kFlags);
     HMODULE hOrt = hDml ? LoadLibraryExW(ortPath.c_str(), nullptr, kFlags) : nullptr;
     if (!hDml || !hOrt) {
@@ -1943,7 +1943,7 @@ bool VfgAmdDmlBackend::created() const { return false; }
 bool VfgAmdDmlBackend::hasPair() const { return false; }
 bool VfgAmdDmlBackend::failed() const { return false; }
 bool VfgAmdDmlBackend::capture(ID3D12GraphicsCommandList*, ID3D12Resource*, unsigned, CaptureMode) { return false; }
-bool VfgAmdDmlBackend::generate(unsigned, unsigned, unsigned, bool) { return false; }
+bool VfgAmdDmlBackend::generate(unsigned, unsigned, unsigned, bool, const std::function<void()>&) { return false; }
 bool VfgAmdDmlBackend::copyOutput(ID3D12GraphicsCommandList*, ID3D12Resource*, unsigned, bool) { return false; }
 ID3D12Resource* VfgAmdDmlBackend::shotChangeResults() const { return nullptr; }
 void VfgAmdDmlBackend::reset() {}

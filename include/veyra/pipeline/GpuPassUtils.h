@@ -403,13 +403,12 @@ struct GraphicsPass {
     // unchanged.
     bool create(ID3D12Device* device, const std::vector<uint8_t>& vs,
                 const std::vector<uint8_t>& ps, UINT heapSlots, DXGI_FORMAT outputFormat=DXGI_FORMAT_R8G8B8A8_UNORM,
-                UINT constantCount=16, bool doviTable=false,
-                UINT pixelSrvCount=1, bool premultiplied=false)
+                UINT constantCount=16, bool doviTable=false)
     {
         if(constantCount==0||constantCount>62)return false;
         D3D12_DESCRIPTOR_RANGE1 srvRange{};
         srvRange.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
-        srvRange.NumDescriptors = pixelSrvCount;
+        srvRange.NumDescriptors = 1;
         srvRange.Flags = D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE;
         D3D12_STATIC_SAMPLER_DESC sampler{};
         sampler.Filter = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -446,7 +445,7 @@ struct GraphicsPass {
         if (FAILED(D3D12SerializeVersionedRootSignature(&rd, &sig, &err))) return false;
         if (FAILED(device->CreateRootSignature(0, sig->GetBufferPointer(),
                 sig->GetBufferSize(), IID_PPV_ARGS(&rootSig)))) return false;
-        if (!createPipelineState(device, vs, ps, outputFormat, pso, premultiplied)) return false;
+        if (!createPipelineState(device, vs, ps, outputFormat, pso)) return false;
         D3D12_DESCRIPTOR_HEAP_DESC hd{};
         hd.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV;
         hd.NumDescriptors = heapSlots;
@@ -459,7 +458,7 @@ struct GraphicsPass {
     // Additional shaders may use the same root signature and descriptors.
     bool createPipelineState(ID3D12Device* device, const std::vector<uint8_t>& vs,
                              const std::vector<uint8_t>& ps, DXGI_FORMAT outputFormat,
-                             ComPtr<ID3D12PipelineState>& state, bool premultiplied=false) const
+                             ComPtr<ID3D12PipelineState>& state) const
     {
         D3D12_GRAPHICS_PIPELINE_STATE_DESC pd{};
         pd.pRootSignature = rootSig.Get();
@@ -468,16 +467,6 @@ struct GraphicsPass {
         pd.PS.pShaderBytecode = ps.data();
         pd.PS.BytecodeLength = ps.size();
         pd.BlendState.RenderTarget[0].RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-        if (premultiplied) {
-            auto& blend=pd.BlendState.RenderTarget[0];
-            blend.BlendEnable=TRUE;
-            blend.SrcBlend=D3D12_BLEND_ONE;
-            blend.DestBlend=D3D12_BLEND_INV_SRC_ALPHA;
-            blend.BlendOp=D3D12_BLEND_OP_ADD;
-            blend.SrcBlendAlpha=D3D12_BLEND_ONE;
-            blend.DestBlendAlpha=D3D12_BLEND_INV_SRC_ALPHA;
-            blend.BlendOpAlpha=D3D12_BLEND_OP_ADD;
-        }
         pd.SampleMask = UINT_MAX;
         pd.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
         pd.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;

@@ -1,5 +1,6 @@
 """One incremental full-length lookup for radio speech and songs; independent timeline validation."""
 from copy import copy
+from dataclasses import replace
 import hashlib
 import json
 import math
@@ -198,6 +199,7 @@ class BroadcastStreamEngine(Engine):
         self.generation=None
         self.source=self.last_legacy=None
         self.clock_epoch=self.clock_start=self.clock_layout=self.clock_end=None
+        self.clock_segment=None
         self.legacy_slot=-1
         super().reset()
         self.early=copy(self.tracker)
@@ -220,14 +222,17 @@ class BroadcastStreamEngine(Engine):
         cfg,end=self.lib.cfg,window.end
         epoch=getattr(window,'broadcast_epoch',self.front.epoch)
         layout=(window.rate,window.samples.shape[1:],window.channel_mask)
+        segment=getattr(window,'pcm_segment',None)
+        short_gap=(segment is not None and self.clock_segment is not None and segment>self.clock_segment)
         if self.clock_end is not None and (epoch!=self.clock_epoch or layout!=self.clock_layout
-                or end<self.clock_end or end-self.clock_end>len(window.samples)/window.rate+.025):
+                or end<self.clock_end or (not short_gap and end-self.clock_end>len(window.samples)/window.rate+.025)):
             self.reset()
         if self.clock_end==end:
             return
         if self.clock_start is None:
             self.clock_start=end-len(window.samples)/window.rate
         self.clock_layout,self.clock_epoch,self.clock_end=layout,epoch,end
+        self.clock_segment=segment
         slot=math.floor((end-self.clock_start-cfg.warmup+1e-5)/cfg.interval)
         if self.tracker.expected(end) is not None:
             # Once located, the original tracker's cadence, fresh switch evidence
@@ -286,6 +291,9 @@ class BroadcastStreamEngine(Engine):
                             before=None
                         else:
                             before.revision=self.tracker.revision
+                            match = replace(match, media_stereo_difference_db=witness.media_stereo_difference_db,
+                                            media_stereo_points=witness.media_stereo_points)
+                            evidence = Evidence(discovery=match, query_view=view)
                         self.early=self.tracker_type(cfg)
                     else:
                         before=None

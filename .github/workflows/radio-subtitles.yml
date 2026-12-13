@@ -26,6 +26,10 @@ permissions:
   contents: read
 jobs:
   test:
+    env:
+      PYTHONUTF8: '1'
+      GAMESUB_COMPAT_LIBRARY: ${{ github.workspace }}\build-recognition\compat\Release\gamesub_compat.dll
+      GAMESUB_STREAM_NATIVE_DLL: ${{ github.workspace }}\build-recognition\stream\Release\gs_stream_native.dll
     runs-on: windows-2022
     timeout-minutes: 15
     steps:
@@ -36,9 +40,13 @@ jobs:
         with:
           python-version: '3.12'
       - run: python -m pip install -r scripts/gamesub/requirements.txt
+      - name: Build native matching and packed NPC lookup
+        run: |
+          cmake -S scripts/gamesub/native -DBUILD_TESTING=OFF -B build-recognition -A x64
+          cmake --build build-recognition --config Release --parallel 2
       - name: Exercise the worker protocol, recognition and OBS using generated data
         env:
-          PYTHONPATH: scripts/gamesub/python
+          PYTHONPATH: scripts/gamesub/python;scripts/gamesub
         run: python -m unittest discover -s scripts/gamesub/tests -v
       - run: python -B scripts/i18n/extract.py --check
   host-policy:

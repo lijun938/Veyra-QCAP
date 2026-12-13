@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 from pathlib import Path
 from types import SimpleNamespace
 from tempfile import TemporaryDirectory
@@ -31,7 +32,7 @@ class StreamProviderTest(unittest.TestCase):
     def setUp(self):
         self.temp=TemporaryDirectory();self.addCleanup(self.temp.cleanup)
         path=Path(self.temp.name)/'corpus.sqlite'
-        with sqlite3.connect(path) as c:
+        with closing(sqlite3.connect(path)) as c, c:
             c.executescript("""CREATE TABLE tracks(id TEXT UNIQUE); INSERT INTO tracks VALUES ('a'),('b');
                 CREATE TABLE meta(key,value); INSERT INTO meta VALUES('audio_revision','r2');""")
         self.r=SimpleNamespace(id='police_dispatch',database=path,config=Config())

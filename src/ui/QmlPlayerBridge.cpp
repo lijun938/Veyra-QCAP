@@ -71,6 +71,12 @@ QmlPlayerBridge::QmlPlayerBridge(engine::EngineController& engine, std::filesyst
     auto* gameSubUpdates = new GameSubUpdates(this);
     gameSubUpdates_ = gameSubUpdates;
     connect(gameSubUpdates, &GameSubUpdates::notice, this, &QmlPlayerBridge::notice);
+    connect(gameSubUpdates, &GameSubUpdates::changed, this, [this, gameSubUpdates] {
+        if (!gameSubUpdates->busy()) {
+            impl_->gameSubHudSourceChecked = false;
+            emit gameSubChanged();
+        }
+    });
     gameSub_ = new GameSubController(this);
     connect(gameSub_, &GameSubController::changed, this, [this] {
         drawSubtitleOverlay();
@@ -106,10 +112,12 @@ QmlPlayerBridge::QmlPlayerBridge(engine::EngineController& engine, std::filesyst
     // The compute GPU decides which effects exist, so it is settled before
     // anything below samples the capabilities or restores the saved chain.
     impl_->loadPrefs();
+    applySavedGamepadButtonMap();
     gameSub_->setTraditionalChinese(i18n::current() == QLatin1String("zh-TW"));
     gameSub_->setSourceLabels(tr("电台:") + QChar(0x00a0), tr("播客:") + QChar(0x00a0));
     gameSub_->setOffsetMs(gameSubOffsetMs());
     gameSub_->setNpcMode(gameSubNpcMode());
+    applyPreference(QStringLiteral("gameSubMediaStereoFilter"));
     gameSub_->setAppearance(impl_->gameSubAppearance());
     applyPreference(QStringLiteral("gameSubEnabled"));
 #if defined(VEYRA_ENABLE_REMOTEPLAY) || defined(VEYRA_ENABLE_MOONLIGHT) || defined(VEYRA_ENABLE_XBOX)
@@ -117,6 +125,10 @@ QmlPlayerBridge::QmlPlayerBridge(engine::EngineController& engine, std::filesyst
         QString::fromStdWString((impl_->dataDir / L"ps5-keyboard-map.v1.json").wstring()),
         [this] { return ps5InputTarget(); }, [this] { return xboxInputTarget(); });
     connect(this, &QmlPlayerBridge::mediaOpenRequested, this, [this] { impl_->streamInput->releasePs5(); });
+#if defined(VEYRA_ENABLE_REMOTEPLAY) || defined(VEYRA_ENABLE_XBOX)
+    impl_->syncGyroToStick();
+    connect(impl_->streamInput.get(), &ui::StreamInputCapture::mappingChanged, this, [this] { impl_->syncGyroToStick(); });
+#endif
 #endif
     impl_->engine.setCaptureAudioMonitoring(impl_->prefBool("captureAudioMonitor",true));
     // Keep main's established key; also read the PR's key for users of its build.
@@ -192,12 +204,14 @@ QmlPlayerBridge::QmlPlayerBridge(engine::EngineController& engine, std::filesyst
     applyPreference(QStringLiteral("prewarmNgxCore"));
     impl_->engine.setFullscreenMemoryProtection(impl_->prefBool("fullscreenMemoryProtection",false));
     impl_->engine.setDisplayProcessing(impl_->prefBool("processAtDisplaySize",false));
+    impl_->engine.setVirtualCameraIncludeOverlays(impl_->prefBool("virtualCameraSubtitles",true));
     applyPreference(QStringLiteral("fullscreenFrameStats"));
 #ifdef VEYRA_ENABLE_REMOTEPLAY
     impl_->engine.setRemotePlayTouchpadPressOnly(impl_->prefBool("ps5TouchpadPressOnly",false));
 #endif
     connect(&impl_->exportQueue,&QmlExportQueueModel::changed,this,&QmlPlayerBridge::exportChanged);
     if (qApp) qApp->installEventFilter(this);
+    if (qGuiApp) connect(qGuiApp, &QGuiApplication::focusObjectChanged, this, &QmlPlayerBridge::textInputFocusChanged);
     impl_->displayEventFilter.changed = &impl_->displayChanged;
     if (qApp) qApp->installNativeEventFilter(&impl_->displayEventFilter);
 #ifdef VEYRA_ENABLE_MOONLIGHT
@@ -367,6 +381,10 @@ QmlPlayerBridge::QmlPlayerBridge(engine::EngineController& engine, std::filesyst
             const bool on = p.value(QStringLiteral("vfgAutoRegulate")).toBool();
             if (s.vfgAutoRegulate != on) { s.vfgAutoRegulate = on; changed = true; }
         }
+        if (p.contains(QStringLiteral("fgSmooth"))) {
+            const bool on = p.value(QStringLiteral("fgSmooth")).toBool();
+            if (s.fgSmooth != on) { s.fgSmooth = on; changed = true; }
+        }
         if (primaryGpuVendor() == 0x1002u) {
             if (!s.vfgPerfOptimized) { s.vfgPerfOptimized = true; changed = true; }
         } else if (p.contains(QStringLiteral("vfgPerfOptimized"))) {
@@ -431,6 +449,17 @@ QmlPlayerBridge::QmlPlayerBridge(engine::EngineController& engine, std::filesyst
                     if(!impl_->savePrefs())veyra::log::warn("ui-prefs","duplicate-removal mode migration not saved");
                 }
             }
+        }
+        if (s.fgSmooth && s.content != engine::ContentRate::Capture60To30) {
+            if (defaultFlowApplied) {
+                s.fgSmooth = false;
+                impl_->prefs[QStringLiteral("fgSmooth")] = false;
+            } else {
+                s.content = engine::ContentRate::Capture60To30;
+                impl_->prefs[QStringLiteral("contentRate")] = int(s.content);
+            }
+            if (!impl_->savePrefs()) veyra::log::warn("ui-prefs", "fgSmooth content cadence binding not saved");
+            changed = true;
         }
         auto restoreHold = [&](const char* key, float& target) {
             if (!p.contains(QLatin1String(key))) return;
@@ -568,8 +597,24 @@ QmlPlayerBridge::QmlPlayerBridge(engine::EngineController& engine, std::filesyst
                 QVariantMap state;
                 state["active"]=live.active;
                 state["failed"]=live.failed;
-                if(!live.active)impl_->recordingHud.reset();
-                state["includeGameSubHud"]=bool(impl_->recordingHud);
+                if (!live.active && impl_->recordingState.value("includeGameSubHud").toBool()) {
+                    impl_->activeRecordingHudMailbox.reset();
+                    const bool keepCaptureHud = (replayEnabled() && impl_->prefBool("recordGameSubHud", true))
+                        || (virtualCameraEnabled() && impl_->prefBool("virtualCameraSubtitles", true));
+                    if (impl_->recordingHud) {
+                        impl_->recordingHud->setRecordingMailbox({});
+                        if (!keepCaptureHud) impl_->recordingHud.reset();
+                    }
+                    if (!keepCaptureHud) {
+                        impl_->captureSubtitleRasterizer.clearCache();
+                        if (impl_->engine.captureOverlays().subtitles.serial() != 0)
+                            impl_->engine.captureOverlays().subtitles.publish({});
+                        if (impl_->engine.captureOverlays().gameSubHud.serial() != 0)
+                            impl_->engine.captureOverlays().gameSubHud.publish({});
+                    }
+                    updateGameSubGpuPriorityCap();
+                }
+                state["includeGameSubHud"] = live.active && impl_->prefBool("recordGameSubHud", true);
                 state["finishing"]=live.finishing;
                 state["path"]=QString::fromStdWString(live.path);
                 state["error"]=live.error.empty()?QString():uiText(live.error);
@@ -1017,6 +1062,16 @@ QmlPlayerBridge::~QmlPlayerBridge() {
     // The child owns the local matcher. Prevent a repaint during bridge teardown.
     gameSub_->disconnect(this);
     gameSub_->setEnabled(false);
+    // Tear down offscreen HUD renderers and clear GPU overlay mailboxes before engine stops.
+    impl_->displayHud.reset();
+    impl_->recordingHud.reset();
+    impl_->activeRecordingHudMailbox.reset();
+    impl_->displaySubtitleRasterizer.clearCache();
+    impl_->captureSubtitleRasterizer.clearCache();
+    impl_->engine.displayOverlays().subtitles.publish({});
+    impl_->engine.displayOverlays().gameSubHud.publish({});
+    impl_->engine.captureOverlays().subtitles.publish({});
+    impl_->engine.captureOverlays().gameSubHud.publish({});
 #if defined(VEYRA_ENABLE_REMOTEPLAY) || defined(VEYRA_ENABLE_MOONLIGHT)
     impl_->streamInput->releasePs5();
     impl_->streamInput->capture(false);

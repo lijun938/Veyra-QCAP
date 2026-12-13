@@ -47,9 +47,13 @@
         return true;
     }
     void watchAme(std::stop_token stop) {
+        // A stop request should not wait out a 150 ms signal polling interval.
+        std::condition_variable_any delay;
+        std::mutex delayMutex;
+        std::unique_lock waitLock(delayMutex);
         unsigned misses=0;
         while(!stop.stop_requested()) {
-            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            delay.wait_for(waitLock,stop,std::chrono::milliseconds(150),[]{return false;});
             if(stop.stop_requested())return;
             AmeSignal s;
             if(readAmeSignal(ameVideo,s)&&s.w==width&&s.h==height&&sameRateFamily(s.fps,1e7/duration100ns)){misses=0;continue;}
